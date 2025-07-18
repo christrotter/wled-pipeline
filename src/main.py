@@ -56,6 +56,18 @@ class WLEDConfigGenerator:
                 "qmk_sel": True,
             },
             "qmk-layer-8": {
+                "color": [0, 255, 255],  # chrome layer
+                "transition": 1,
+                "main_sel": False,
+                "qmk_sel": True,
+            },
+            "qmk-layer-9": {
+                "color": [92, 172, 240],  # kicad layer
+                "transition": 1,
+                "main_sel": False,
+                "qmk_sel": True,
+            },
+            "qmk-layer-10": {
                 "color": [255, 0, 0],  # mgmt layer
                 "transition": 1,
                 "main_sel": False,
