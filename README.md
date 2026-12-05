@@ -7,18 +7,51 @@ But we can get a full config json...and that means copilot can mangle it for us.
 
 I needed some simple presets - they are just solid colours called via API from the `qmk-hid-host` c/o the pedals (qmk) switching layers.
 
+The right half of the qmk strip (`qmk-mouse`, segment id 2) follows the keyboard's automouse fin: on instantly when the mouse layer comes on, then a fade out over the automouse timeout once the trackball stops. Neither is a preset, so the layer half keeps whatever the last layer preset set. When the mouse layer comes on, `qmk-hid-host` sends `{"tt": 0, "seg": [{"id": 2, "on": true}]}`; that only works because every preset keeps `MOUSE_COLOR` on the mouse segment while it's off. For the fade, the keyboard tells `qmk-hid-host` when movement stops, and it sends `{"tt": <fade>, "seg": [{"id": 2, "on": false}]}` straight to `/json/state`. So the layer presets stay at `"transition": 0`, and if the mouse segment's id changes, change `WLED_MOUSE_SEGMENT` in `qmk-hid-host` too.
+
 # How to use
-Update your presets in `main.py`, tell copilot to add more bits to them if you need it.
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv`).
 
-Run `bootstrap.sh` to get the basics set up.
+Update your presets in `src/main.py`, tell copilot to add more bits to them if you need it.
 
-Run `python src/main.py` from your commandline.
+Generate the json (one command; uv installs Python 3.10 and the deps on first run):
+```sh
+uv run src/main.py
+```
 
-Copy the contents of `src/generated_configs/recreated_config.json` into `http://[WLED ip address]/edit` - choosing the `presets.json` file.  Overwrite whatever is there.  Save.
+If you've run `./bootstrap.sh` (below), the script uses the WLED IP saved there: it prints the device's current `/json/state` and the link to its file editor. Pass `--host <ip>` to use a different device.
+
+Push it straight to the device:
+```sh
+uv run src/main.py --upload
+```
+The LED hardware is declared at the top of `src/main.py` (`LED_COUNT`, `LED_PIN`, `LED_TYPE`, `LED_ORDER`, `POWER_LIMIT_MA`), so a freshly wiped device gets set up too.
+
+Before touching the device it:
+1. **Validates** the hardware settings (GPIO usable for LEDs, not taken by Ethernet, lengths add up, sane power limit) and the presets (preset ids, segment ranges/overlaps, colours, segment count, per-preset size) against the device's real limits from `/json/info` and `/json/cfg`.
+2. **Rehearses** the entire run against a fake copy of the device (`src/fake_wled.py`) seeded with its real settings. The fake applies hardware settings and loads its presets on boot, and "bricks" if either is bad.
+
+Only if both pass does it touch the real device. If the hardware settings differ, it backs up the current settings to `src/backups/cfg-*.json`, sends the new ones to `/json/cfg`, reboots and checks they stuck. Then for the presets it backs up the current `presets.json` to `src/backups/`, upload (the same request the `/edit` page makes), read it back to check it matches, reboot, and check again once it's back. If the read-back doesn't match it puts the backup back and does **not** reboot. Add `--no-reboot` to skip the reboot. Any failure stops with a non-zero exit.
+
+Even plain `uv run src/main.py` validates the config and exits non-zero if it's bad, so don't paste a config that failed.
+
+## Tests
+`uv run pytest` runs the pipeline against the fake device: the generated config, a full upload/reboot, and each safety check (bad presets, bad hardware settings, setting up a wiped device, PIN lock, old firmware, corrupted save, device that never comes back or ignores a reboot). It runs as a pre-commit hook on every commit that touches `src/`, `tests/` or `pyproject.toml`.
+
+The fake can also run on its own, e.g. to point the script at: `uv run src/fake_wled.py 8080`, then `uv run src/main.py --host 127.0.0.1:8080 --upload`.
+
+**Caveat:** the fake and the validator only know the failure modes that have been taught to them. They are not WLED firmware. When a new way to break a device turns up, add a check to `src/validate.py` and a test case, so it can't happen twice.
+
+Or do it by hand: copy the contents of `src/generated_configs/recreated_config.json` into `http://[WLED ip address]/edit` - choosing the `presets.json` file.  Overwrite whatever is there.  Save.
+
+## Dev setup
+Asks for your WLED's IP address (checks it can reach the device, saves it to `.wled-host`), then installs the linters and pre-commit hooks:
+```sh
+./bootstrap.sh
+```
 
 # todo
-- I'm sure there is an API for jamming the whole preset config in - the whole process could be automated.
-- And then you'd want to test it prior to jamming, but, see jobs/hopes/dreams comment above.
+- Test the presets prior to jamming them in, but, see jobs/hopes/dreams comment above.
 
 # Example preset
 ```python

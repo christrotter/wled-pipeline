@@ -1,63 +1,92 @@
+import argparse
+import copy
 import json
-import os
+import sys
+import tempfile
+import time
 from pathlib import Path
-from typing import Dict, List, Any
-import requests
 from pprint import pprint
+from typing import Any, Callable, Dict, List, Optional
+
+import requests
+
+from fake_wled import FakeWLED
+from validate import DeviceLimits, validate_config, validate_hardware
+
+
+# LED layout (WLED "stop" is exclusive)
+BASE_START, BASE_STOP = 0, 370
+QMK_START, QMK_STOP = 370, 470
+QMK_MID = (QMK_START + QMK_STOP) // 2  # left half = layer, right half = mouse
+
+# Hardware: one WS2812B strip (GRB) on GPIO 2, on a 5V/5A supply
+LED_COUNT = QMK_STOP
+LED_PIN = 2
+LED_TYPE = 22  # WLED's code for WS281x
+LED_ORDER = 0  # GRB
+POWER_LIMIT_MA = 5000  # WLED's brightness limiter; 0 turns it off
+
+# WLED supports 32 segments; base + qmk layer + qmk mouse are ids 0-2
+MAX_SEGMENTS = 32
+USED_SEGMENTS = 3
+
+# every preset carries this on the mouse segment, so qmk-hid-host can light it with just {"on": true}
+MOUSE_COLOR = [92, 172, 240]
 
 
 class WLEDConfigGenerator:
-    def __init__(self, output_dir: str = "generated_configs"):
+    def __init__(self, output_dir: str | Path = "generated_configs"):
         self.output_dir = Path(output_dir)
-        self.output_dir.mkdir(exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
 
         # Define presets once as a class attribute
         self.presets = {
             "qmk-layer-1": {
                 "color": [255, 252, 251],  # base layer
-                "transition": 1,
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
             },
             "qmk-layer-2": {
-                "color": [92, 172, 240],  # Mouse layer
-                "transition": 1,
+                "color": MOUSE_COLOR,  # Mouse layer
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
+                "mouse": True,  # lights the mouse half of the qmk segment
             },
             "qmk-layer-3": {
                 "color": [247, 150, 250],  # symbols layer
-                "transition": 1,
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
             },
             "qmk-layer-4": {
                 "color": [207, 250, 150],  # nav layer
-                "transition": 1,
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
             },
             "qmk-layer-5": {
                 "color": [255, 0, 0],  # rect layer
-                "transition": 1,
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
             },
             "qmk-layer-6": {
                 "color": [171, 0, 255],  # vscode layer
-                "transition": 1,
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
             },
             "qmk-layer-7": {
                 "color": [255, 120, 0],  # fusion layer
-                "transition": 1,
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
             },
             "qmk-layer-8": {
                 "color": [255, 0, 0],  # mgmt layer
-                "transition": 1,
+                "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
             },
@@ -73,8 +102,8 @@ class WLEDConfigGenerator:
         """Create the base segment configuration that's common across presets"""
         return {
             "id": 0,
-            "start": 0,
-            "stop": 449,
+            "start": BASE_START,
+            "stop": BASE_STOP,
             "grp": 1,
             "spc": 0,
             "of": 0,
@@ -104,20 +133,48 @@ class WLEDConfigGenerator:
     def create_qmk_segment(
         self, color: List[int], selected: bool = True
     ) -> Dict[str, Any]:
-        """Create a qmk layer segment with specified color"""
+        """Create the qmk layer segment (left half) with specified color"""
+        return self._solid_segment(
+            1, QMK_START, QMK_MID, "qmk-layer", color, on=True, selected=selected
+        )
+
+    def create_mouse_segment(self, active: bool = False) -> Dict[str, Any]:
+        """Create the mouse segment (right half); off unless the mouse layer is active.
+        It keeps MOUSE_COLOR while off, so turning it on from any preset shows the mouse colour"""
+        return self._solid_segment(
+            2,
+            QMK_MID,
+            QMK_STOP,
+            "qmk-mouse",
+            MOUSE_COLOR,
+            on=active,
+            selected=False,
+        )
+
+    def _solid_segment(
+        self,
+        seg_id: int,
+        start: int,
+        stop: int,
+        name: str,
+        color: List[int],
+        on: bool,
+        selected: bool,
+    ) -> Dict[str, Any]:
+        """Build a solid-colour segment"""
         return {
-            "id": 1,
-            "start": 450,
-            "stop": 470,
+            "id": seg_id,
+            "start": start,
+            "stop": stop,
             "grp": 1,
             "spc": 0,
             "of": 0,
-            "on": True,
+            "on": on,
             "frz": False,
             "bri": 255,
             "cct": 127,
             "set": 0,
-            "n": "qmks-layer",
+            "n": name,
             "col": [color, [0, 0, 0], [0, 0, 0]],
             "fx": 0,
             "sx": 128,
@@ -136,7 +193,9 @@ class WLEDConfigGenerator:
             "m12": 0,
         }
 
-    def create_empty_segments(self, count: int = 30) -> List[Dict[str, int]]:
+    def create_empty_segments(
+        self, count: int = MAX_SEGMENTS - USED_SEGMENTS
+    ) -> List[Dict[str, int]]:
         """Create empty segment placeholders"""
         return [{"stop": 0} for _ in range(count)]
 
@@ -147,6 +206,7 @@ class WLEDConfigGenerator:
         transition: int = 1,
         main_sel: bool = False,
         qmk_sel: bool = True,
+        mouse: bool = False,
     ) -> Dict[str, Any]:
         """Create a complete preset configuration"""
         base_segment = self.create_base_segment()
@@ -154,6 +214,7 @@ class WLEDConfigGenerator:
             base_segment["sel"] = True
 
         qmk_segment = self.create_qmk_segment(qmk_color, qmk_sel)
+        mouse_segment = self.create_mouse_segment(mouse)
         empty_segments = self.create_empty_segments()
 
         return {
@@ -161,7 +222,7 @@ class WLEDConfigGenerator:
             "bri": 100,
             "transition": transition,
             "mainseg": 1,
-            "seg": [base_segment, qmk_segment] + empty_segments,
+            "seg": [base_segment, qmk_segment, mouse_segment] + empty_segments,
             "n": name,
         }
 
@@ -177,6 +238,11 @@ class WLEDConfigGenerator:
         with open(self.output_dir / "segment_qmk_template.json", "w") as f:
             json.dump(qmk_template, f, indent=2)
 
+        # mouse segment template (shown in its active state)
+        mouse_template = self.create_mouse_segment(active=True)
+        with open(self.output_dir / "segment_mouse_template.json", "w") as f:
+            json.dump(mouse_template, f, indent=2)
+
         # Empty segments
         empty_segments = self.create_empty_segments()
         with open(self.output_dir / "segments_empty.json", "w") as f:
@@ -191,6 +257,7 @@ class WLEDConfigGenerator:
                 config["transition"],
                 config["main_sel"],
                 config["qmk_sel"],
+                config.get("mouse", False),
             )
             with open(
                 self.output_dir / f"preset_{name.replace('-', '_')}.json", "w"
@@ -209,6 +276,7 @@ class WLEDConfigGenerator:
                 preset_config["transition"],
                 preset_config["main_sel"],
                 preset_config["qmk_sel"],
+                preset_config.get("mouse", False),
             )
 
         # Save complete config
@@ -238,7 +306,7 @@ class WLEDConfigGenerator:
 def call_api(url):
     """Call a JSON API and return the response"""
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=5)
         response.raise_for_status()
         return response.json()
     except Exception as e:
@@ -246,22 +314,377 @@ def call_api(url):
         return None
 
 
+class WLEDError(Exception):
+    """Raised when talking to the WLED device fails"""
+
+
+def backup_presets(host: str, backup_dir: Path) -> Path:
+    """Download the device's current presets.json so it can be restored"""
+    response = requests.get(f"http://{host}/presets.json", timeout=10)
+    response.raise_for_status()
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    path = backup_dir / f"presets-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path.write_bytes(response.content)
+    return path
+
+
+def upload_presets(host: str, body: bytes) -> None:
+    """Upload body as /presets.json, the same request the /edit page makes.
+
+    WLED 0.14+ accepts uploads at /upload; older firmware took them at /edit.
+    """
+    for endpoint in ("/upload", "/edit"):
+        files = {"data": ("/presets.json", body, "application/json")}
+        response = requests.post(f"http://{host}{endpoint}", files=files, timeout=15)
+        if response.status_code == 404:
+            continue
+        if response.status_code == 401:
+            raise WLEDError(
+                "upload refused (401): the device has a settings PIN or OTA lock set"
+            )
+        response.raise_for_status()
+        return
+    raise WLEDError("device has no upload endpoint (/upload or /edit)")
+
+
+def verify_presets(host: str, config: Dict[str, Any]) -> None:
+    """Read presets.json back from the device and check it matches config"""
+    response = requests.get(f"http://{host}/presets.json", timeout=10)
+    response.raise_for_status()
+    try:
+        on_device = response.json()
+    except ValueError as e:
+        raise WLEDError(f"presets.json on the device is not valid JSON: {e}") from e
+    if on_device != config:
+        if not isinstance(on_device, dict):
+            raise WLEDError("presets.json on the device is not a JSON object")
+        missing = [k for k in config if k not in on_device]
+        differs = [k for k in config if k in on_device and on_device[k] != config[k]]
+        raise WLEDError(
+            "presets.json on the device does not match what was uploaded "
+            f"(missing presets: {missing or 'none'}, differing: {differs or 'none'})"
+        )
+
+
+def device_info(host: str) -> Dict[str, Any]:
+    response = requests.get(f"http://{host}/json/info", timeout=5)
+    response.raise_for_status()
+    return response.json()
+
+
+def reboot(host: str, timeout: float = 60, settle: float = 3) -> None:
+    """Reboot the device and wait until it answers again, freshly booted.
+
+    "Freshly booted" means its uptime is less than the time since we asked it
+    to reboot, so it must have started after our request. That holds however
+    quickly it comes back, and isn't fooled by a device that ignores the
+    request or briefly drops off the network without rebooting.
+    """
+    requested = time.monotonic()
+    try:
+        requests.post(f"http://{host}/json/state", json={"rb": True}, timeout=5)
+    except requests.RequestException:
+        pass  # it may drop the connection as it goes down
+
+    last_seen = "never answered"
+    time.sleep(settle)  # give it a moment to actually go down
+    while time.monotonic() - requested < timeout:
+        try:
+            uptime = device_info(host).get("uptime")
+            since_request = time.monotonic() - requested
+            if isinstance(uptime, (int, float)) and uptime <= since_request + 1:
+                return  # +1: WLED reports whole seconds
+            last_seen = f"answered with uptime {uptime}s: it never rebooted"
+        except (requests.RequestException, ValueError):
+            last_seen = "didn't answer"
+        time.sleep(0.5)
+    raise WLEDError(
+        f"device not back {timeout:.0f}s after asking it to reboot "
+        f"(last check: {last_seen})"
+    )
+
+
+def push_to_device(
+    host: str,
+    config: Dict[str, Any],
+    do_reboot: bool = True,
+    backup_dir: Optional[Path] = None,
+    reboot_timeout: float = 60,
+    reboot_settle: float = 3,
+    log: Callable[[str], None] = print,
+) -> bool:
+    """Back up, upload, verify and (optionally) reboot. Returns True on success.
+
+    If the read-back doesn't match, the backup is put back and there is no
+    reboot, so a bad upload never gets loaded at boot.
+    """
+    backup = None
+    try:
+        backup = backup_presets(host, backup_dir or BACKUP_DIR)
+        log(f"✓ Backed up current presets to {backup}")
+
+        upload_presets(host, json.dumps(config, separators=(",", ":")).encode())
+        log(f"✓ Uploaded presets.json to {host}")
+
+        try:
+            verify_presets(host, config)
+        except WLEDError as e:
+            log(f"✗ {e}")
+            upload_presets(host, backup.read_bytes())
+            log(f"↩ Restored the backup to {host}; not rebooting")
+            return False
+        log(f"✓ Verified: presets.json on the device matches ({len(config)} entries)")
+
+        if do_reboot:
+            log("… Rebooting")
+            reboot(host, reboot_timeout, reboot_settle)
+            log(f"✓ Rebooted, {host} is back up")
+            verify_presets(host, config)
+            log("✓ Verified presets again after reboot")
+    except (requests.RequestException, WLEDError) as e:
+        log(f"✗ {e}")
+        if backup:
+            log(f"  Backup of the previous presets: {backup}")
+        return False
+    return True
+
+
+def get_cfg(host: str) -> Dict[str, Any]:
+    response = requests.get(f"http://{host}/json/cfg", timeout=5)
+    response.raise_for_status()
+    return response.json()
+
+
+def desired_led_config(current: Dict[str, Any]) -> Dict[str, Any]:
+    """The device's hw.led settings with our hardware applied (rest kept as-is)"""
+    led = copy.deepcopy(current)
+    buses = led.get("ins") or [{}]
+    bus = buses[0]  # one strip; extra outputs are dropped
+    bus.update(
+        start=0,
+        len=LED_COUNT,
+        pin=[LED_PIN],
+        type=LED_TYPE,
+        order=LED_ORDER,
+        maxpwr=POWER_LIMIT_MA,
+    )
+    led.update(total=LED_COUNT, maxpwr=POWER_LIMIT_MA, ins=[bus])
+    return led
+
+
+def hardware_diffs(current: Dict[str, Any]) -> List[str]:
+    """What differs between the device's hw.led and our hardware"""
+    wanted = desired_led_config(current)
+    diffs = [
+        f"{key}: {current.get(key)!r} → {wanted[key]!r}"
+        for key in ("total", "maxpwr")
+        if current.get(key) != wanted[key]
+    ]
+    buses = current.get("ins") or []
+    if len(buses) != 1:
+        diffs.append(f"LED outputs: {len(buses)} → 1")
+    have = buses[0] if buses else {}
+    diffs += [
+        f"output 0 {key}: {have.get(key)!r} → {value!r}"
+        for key, value in wanted["ins"][0].items()
+        if have.get(key) != value
+    ]
+    return diffs
+
+
+def setup_hardware(
+    host: str,
+    backup_dir: Optional[Path] = None,
+    reboot_timeout: float = 60,
+    reboot_settle: float = 3,
+    save_wait: float = 2,
+    log: Callable[[str], None] = print,
+) -> bool:
+    """Make the device's LED hardware settings match ours. Returns True on success.
+
+    Hardware changes take effect at boot, so this always reboots when it changes
+    anything, then reads the settings back to check they stuck.
+    """
+    try:
+        cfg = get_cfg(host)
+        current = cfg["hw"]["led"]
+        diffs = hardware_diffs(current)
+        if not diffs:
+            log(f"✓ Hardware already set up ({LED_COUNT} LEDs on GPIO {LED_PIN})")
+            return True
+
+        backup_dir = backup_dir or BACKUP_DIR
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup = backup_dir / f"cfg-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        backup.write_text(json.dumps(cfg, indent=2))
+        log(f"✓ Backed up current settings to {backup}")
+
+        response = requests.post(
+            f"http://{host}/json/cfg",
+            json={"hw": {"led": desired_led_config(current)}},
+            timeout=10,
+        )
+        if response.status_code == 401:
+            raise WLEDError(
+                "settings change refused (401): the device has a settings PIN set"
+            )
+        response.raise_for_status()
+        log("✓ Sent hardware settings:")
+        for diff in diffs:
+            log(f"    {diff}")
+
+        time.sleep(save_wait)  # let it write cfg.json before pulling the plug
+        log("… Rebooting to apply them")
+        reboot(host, reboot_timeout, reboot_settle)
+
+        left = hardware_diffs(get_cfg(host)["hw"]["led"])
+        if left:
+            raise WLEDError(
+                "hardware settings didn't stick after reboot: " + "; ".join(left)
+            )
+        count = DeviceLimits.from_info(device_info(host)).led_count
+        if count != LED_COUNT:
+            raise WLEDError(
+                f"device reports {count} LEDs after reboot, not {LED_COUNT}"
+            )
+        log(f"✓ Hardware set up: {LED_COUNT} LEDs on GPIO {LED_PIN}, device is back")
+    except (requests.RequestException, WLEDError, KeyError, ValueError) as e:
+        log(f"✗ {e}")
+        return False
+    return True
+
+
+def rehearse(
+    config: Dict[str, Any],
+    info: Dict[str, Any],
+    cfg: Dict[str, Any],
+    do_reboot: bool,
+) -> bool:
+    """Run the full hardware setup + upload against a fake copy of the device"""
+    output: List[str] = []
+    limits = DeviceLimits.from_info(info)
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        FakeWLED(limits, cfg=cfg, reboot_seconds=0.5) as fake,
+    ):
+        timing = {"reboot_timeout": 3, "reboot_settle": 0.2, "log": output.append}
+        ok = setup_hardware(
+            fake.host, backup_dir=Path(tmp), save_wait=0, **timing
+        ) and push_to_device(
+            fake.host, config, do_reboot, backup_dir=Path(tmp), **timing
+        )
+    if fake.bricked:
+        print("✗ Rehearsal: the fake device bricked when it booted with this config:")
+        for error in fake.boot_errors or ["it never came back after rebooting"]:
+            print(f"    {error}")
+        return False
+    if not ok:
+        print("✗ Rehearsal against the fake device failed:")
+        for line in output:
+            print(f"    {line}")
+        return False
+    print("✓ Rehearsal against a fake copy of the device passed")
+    return True
+
+
+def report_problems(errors: List[str], against: str) -> bool:
+    """Print validation errors; returns True if there were none"""
+    if not errors:
+        print(f"✓ Config is valid ({against})")
+        return True
+    print(f"✗ Config is invalid ({against}):")
+    for error in errors:
+        print(f"    {error}")
+    return False
+
+
+OUTPUT_DIR = Path(__file__).resolve().parent / "generated_configs"
+BACKUP_DIR = Path(__file__).resolve().parent / "backups"
+HOST_FILE = Path(__file__).resolve().parent.parent / ".wled-host"
+
+
+def saved_host():
+    """WLED address saved by bootstrap.sh, if any"""
+    if HOST_FILE.exists():
+        return HOST_FILE.read_text().strip() or None
+    return None
+
+
 def main():
     """Main function to generate WLED configuration"""
-    generator = WLEDConfigGenerator("src/generated_configs")
+    parser = argparse.ArgumentParser(description="Generate WLED presets.json")
+    parser.add_argument(
+        "--host",
+        default=saved_host(),
+        help="WLED IP/hostname (default: the one saved by bootstrap.sh); "
+        "its current /json/state is printed first",
+    )
+    parser.add_argument(
+        "--upload",
+        action="store_true",
+        help="set up the device's LED hardware if needed, then upload "
+        "presets.json (backing up the old one), verify it, and reboot",
+    )
+    parser.add_argument(
+        "--no-reboot",
+        action="store_true",
+        help="with --upload: don't reboot after uploading the presets "
+        "(a hardware change always reboots)",
+    )
+    args = parser.parse_args()
+    if args.upload and not args.host:
+        parser.error("--upload needs a device: pass --host or run ./bootstrap.sh")
+
+    if args.host and not args.upload:
+        state = call_api(f"http://{args.host}/json/state")
+        if state:
+            pprint(state)
+
+    generator = WLEDConfigGenerator(OUTPUT_DIR)
     config = generator.generate_all()
 
     print("\nGenerated files:")
     for file in sorted(generator.output_dir.glob("*.json")):
         print(f"  - {file.name}")
 
+    print()
+    if not report_problems(validate_config(config), "generic WLED limits"):
+        sys.exit(1)
+
+    if args.upload:
+        try:
+            info, cfg = device_info(args.host), get_cfg(args.host)
+        except (requests.RequestException, ValueError) as e:
+            print(f"✗ Can't read {args.host}'s info and settings, not uploading: {e}")
+            sys.exit(1)
+
+        wanted_led = desired_led_config(cfg["hw"]["led"])
+        hw_errors = validate_hardware(wanted_led, cfg.get("eth", {}).get("pin"))
+        if not report_problems(hw_errors, "hardware settings"):
+            sys.exit(1)
+        # presets are checked against the hardware as it will be once set up
+        limits = DeviceLimits(LED_COUNT, DeviceLimits.from_info(info).max_segments)
+        against = f"{LED_COUNT} LEDs, {limits.max_segments} segments"
+        if not report_problems(validate_config(config, limits), against):
+            sys.exit(1)
+        if not rehearse(config, info, cfg, not args.no_reboot):
+            print("Not touching the real device.")
+            sys.exit(1)
+
+        print()
+        if not setup_hardware(args.host):
+            sys.exit(1)
+        if not push_to_device(args.host, config, not args.no_reboot):
+            sys.exit(1)
+        return config
+
+    print(f"\nUpload this as presets.json: {OUTPUT_DIR / 'recreated_config.json'}")
+    if args.host:
+        print(f"WLED file editor: http://{args.host}/edit")
+        print("…or rerun with --upload to push it automatically")
+
     return config
 
 
 if __name__ == "__main__":
-    # our endpoint is the json/state; you post stuff to this
-    endpoint = call_api("http://192.168.86.43/json/state")
-    if endpoint:
-        pprint(endpoint)
-
-    config = main()
+    main()

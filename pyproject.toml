@@ -1,15 +1,21 @@
 [project]
-name = "sandbox"
-dynamic = ["version"]
-requires-python = ">= 3.10.16, < 3.11"
+name = "wled-pipeline"
+version = "0.1.0"
+requires-python = ">=3.10.16, <3.11"
 dependencies = [
-  "black>=25.1.0",
-  "isort>=6.0.1",
-  "pyhidapi",
-  "pylint>=3.3.6",
-  "ruff>=0.11.4",
   "requests",
 ]
 
-[tool.uv.workspace]
-members = ["sandbox"]
+[dependency-groups]
+dev = [
+  "black>=25.1.0",
+  "isort>=6.0.1",
+  "pre-commit",
+  "pytest>=8",
+  "pylint>=3.3.6",
+  "ruff>=0.11.4",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

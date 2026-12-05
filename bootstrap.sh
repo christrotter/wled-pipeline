@@ -1,30 +1,36 @@
-#!/bin/bash
-# python3 -m venv sandbox.venv
+#!/usr/bin/env bash
+# One-time dev setup: installs the pinned Python, all deps (incl. dev tools),
+# the git pre-commit hooks, and asks for your WLED's IP. Safe to re-run.
+set -euo pipefail
+cd "$(dirname "$0")"
 
-PYTHON_VERSION=$(cat .python-version)
-
-# if this is the first run,
-if [ ! -d ".venv" ]; then
-    echo "Creating virtual environment..."
-    uv python install ${PYTHON_VERSION}
-    uv venv
-    uv lock
-    uv sync
-    uv pip compile pyproject.toml -o requirements.txt
-    uv pip install -r requirements.txt
-    pre-commit install -f
-    # uv init --python ${PYTHON_VERSION}
-    # uv add ruff
-    # uv add black
-    # uv add pylint
-    # uv add isort
-
-    # pyenv local ${PYTHON_VERSION}
-
-    source .venv/bin/activate
+if ! command -v uv >/dev/null 2>&1; then
+    echo "uv is required: https://docs.astral.sh/uv/getting-started/installation/" >&2
+    exit 1
 fi
 
-# uv run ruff check
-# uv run black .
-# uv run isort .
-# uv run pylint --disable=all --enable=fixme --max-line-length=120 --output-format=json --reports=n --msg-template="{path}:{line}: [{category}({symbol}), {obj}] {msg}" --rcfile=.pylintrc .
+# Ask for the WLED device address (saved to .wled-host, git-ignored)
+HOST_FILE=.wled-host
+current="$(cat "$HOST_FILE" 2>/dev/null || true)"
+while true; do
+    read -r -p "WLED IP address${current:+ [$current]}: " host
+    host="${host:-$current}"
+    if [ -z "$host" ]; then
+        echo "An IP address is required." >&2
+        continue
+    fi
+    if curl -fsS --max-time 5 "http://$host/json/info" >/dev/null 2>&1; then
+        echo "Found WLED at $host"
+        break
+    fi
+    read -r -p "Couldn't reach WLED at $host. Use it anyway? [y/N] " yn
+    case "$yn" in [yY]*) break ;; esac
+done
+echo "$host" > "$HOST_FILE"
+
+uv python install "$(cat .python-version)"
+uv sync
+uv run pre-commit install -f
+
+echo
+echo "Setup done. Generate the presets with:  uv run src/main.py"

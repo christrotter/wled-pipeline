@@ -15,3 +15,13 @@ repos:
   hooks:
     - id: uv-lock
     - id: uv-export
+      args: ["--frozen", "--no-dev", "--output-file=requirements.txt"]
+- repo: local
+  hooks:
+    # Rehearses the upload pipeline and generated config against a fake WLED
+    - id: pytest
+      name: pytest (fake WLED rehearsal)
+      entry: uv run pytest -q
+      language: system
+      pass_filenames: false
+      files: ^(src/|tests/|pyproject\.toml$)

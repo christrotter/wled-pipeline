@@ -1,0 +1,274 @@
+"""Runs the real upload pipeline against the fake WLED device.
+
+Every commit runs these (pre-commit), so a pipeline change or a generated
+config that would brick a device fails here instead of on hardware.
+"""
+
+import copy
+import json
+
+import pytest
+
+import main
+from fake_wled import FakeWLED
+from validate import DeviceLimits, validate_config, validate_hardware
+
+LIMITS = DeviceLimits(led_count=470, max_segments=32)
+PREVIOUS = b'{"0":{},"1":{"n":"old","on":true}}'
+
+
+@pytest.fixture(name="config")
+def fixture_config(tmp_path):
+    return main.WLEDConfigGenerator(tmp_path / "out").generate_full_config()
+
+
+def push(fake, config, tmp_path, **kwargs):
+    return main.push_to_device(
+        fake.host,
+        config,
+        backup_dir=tmp_path / "backups",
+        reboot_timeout=2,
+        reboot_settle=0.1,
+        log=lambda _: None,
+        **kwargs,
+    )
+
+
+def fake(**kwargs):
+    kwargs.setdefault("limits", LIMITS)
+    return FakeWLED(presets=PREVIOUS, reboot_seconds=0.3, **kwargs)
+
+
+# --- the generated config itself -------------------------------------------
+
+
+def test_generated_config_is_valid(config):
+    assert validate_config(config, LIMITS) == []
+
+
+def test_generated_config_survives_a_full_upload_and_reboot(config, tmp_path):
+    with fake() as device:
+        assert push(device, config, tmp_path)
+        assert device.reboots == 1 and not device.bricked
+        assert json.loads(device.presets) == config
+
+
+def test_backup_holds_the_previous_presets(config, tmp_path):
+    with fake() as device:
+        assert push(device, config, tmp_path, do_reboot=False)
+    (backup,) = (tmp_path / "backups").iterdir()
+    assert backup.read_bytes() == PREVIOUS
+
+
+# --- the safety checks ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "breakage, message",
+    [
+        (lambda c: c["1"]["seg"][0].update(stop=999), "past the device's 470 LEDs"),
+        (lambda c: c["1"]["seg"][1].update(start=300), "overlap"),
+        (lambda c: c["1"]["seg"].extend([{"stop": 0}] * 5), "37 segments"),
+        (lambda c: c["1"]["seg"][1].update(col=[[300, 0, 0]]), "col[0]"),
+        (lambda c: c["1"]["seg"][2].update(id=1), "duplicate segment ids"),
+        (lambda c: c["1"].update(mainseg=9), "mainseg 9"),
+        (lambda c: c.update({"251": {}}), "preset id '251'"),
+        (lambda c: c["1"]["seg"][1].update(n="x" * 5000), "bytes, over"),
+    ],
+)
+def test_validator_catches(config, breakage, message):
+    broken = copy.deepcopy(config)
+    breakage(broken)
+    errors = validate_config(broken, LIMITS)
+    assert any(message in e for e in errors), errors
+
+
+def wiped_device():
+    """info and cfg of a freshly wiped device: WLED's default 30 LEDs on GPIO 4"""
+    with FakeWLED(DeviceLimits(30, 32)) as device:
+        return main.device_info(device.host), main.get_cfg(device.host)
+
+
+def test_rehearsal_fails_before_touching_anything_for_bad_config(config, capsys):
+    broken = copy.deepcopy(config)
+    broken["1"]["seg"][0]["stop"] = 999
+    assert not main.rehearse(broken, *wiped_device(), do_reboot=True)
+    assert "bricked" in capsys.readouterr().out
+
+
+def test_rehearsal_passes_for_good_config(config):
+    assert main.rehearse(config, *wiped_device(), do_reboot=True)
+
+
+def test_fake_bricks_when_booting_bad_presets(config, tmp_path):
+    """Upload skips the validator here, to prove the fake itself refuses to boot"""
+    broken = copy.deepcopy(config)
+    broken["1"]["seg"][0]["stop"] = 999
+    with fake() as device:
+        assert not push(device, broken, tmp_path)
+        assert device.bricked
+
+
+def test_smaller_device_rejects_config(config):
+    assert validate_config(config, DeviceLimits(led_count=300, max_segments=16))
+
+
+def test_corrupted_save_restores_backup_and_does_not_reboot(config, tmp_path):
+    with fake(corrupt_saves=True) as device:
+        assert not push(device, config, tmp_path)
+        assert device.reboots == 0
+        device.corrupt_saves = False  # so the restore can be read back intact
+    assert device.uploads == 2  # the new config, then the backup
+
+
+def test_restore_puts_previous_presets_back(config, tmp_path):
+    with fake(corrupt_saves=True) as device:
+        # corrupt only the first upload
+        original = device._store_upload
+
+        def store_once(body, ctype):
+            result = original(body, ctype)
+            device.corrupt_saves = False
+            return result
+
+        device._store_upload = store_once
+        assert not push(device, config, tmp_path)
+        assert device.presets == PREVIOUS
+        assert device.reboots == 0
+
+
+def test_pin_locked_device_is_reported(config, tmp_path):
+    with fake(pin_locked=True) as device:
+        assert not push(device, config, tmp_path)
+        assert device.uploads == 0
+
+
+def test_legacy_firmware_uploads_via_edit(config, tmp_path):
+    with fake(legacy_upload=True) as device:
+        assert push(device, config, tmp_path)
+        assert json.loads(device.presets) == config
+
+
+def test_device_that_never_returns_fails(config, tmp_path):
+    with fake(never_comes_back=True) as device:
+        assert not push(device, config, tmp_path)
+
+
+def test_no_reboot_flag(config, tmp_path):
+    with fake() as device:
+        assert push(device, config, tmp_path, do_reboot=False)
+        assert device.reboots == 0
+
+
+# --- hardware setup ---------------------------------------------------------
+
+
+def setup(device, tmp_path):
+    return main.setup_hardware(
+        device.host,
+        backup_dir=tmp_path / "backups",
+        reboot_timeout=2,
+        reboot_settle=0.1,
+        save_wait=0,
+        log=lambda _: None,
+    )
+
+
+def test_hardware_setup_on_a_wiped_device(tmp_path):
+    with fake(limits=DeviceLimits(30, 32)) as device:
+        assert setup(device, tmp_path)
+        assert device.reboots == 1 and not device.bricked
+        led = device.cfg["hw"]["led"]
+        assert led["total"] == main.LED_COUNT
+        assert led["maxpwr"] == main.POWER_LIMIT_MA
+        assert led["ins"][0]["pin"] == [main.LED_PIN]
+        assert main.device_info(device.host)["leds"]["count"] == main.LED_COUNT
+    (backup,) = (tmp_path / "backups").iterdir()
+    assert json.loads(backup.read_text())["hw"]["led"]["total"] == 30
+
+
+def test_hardware_already_set_up_means_no_reboot(tmp_path):
+    with fake(limits=DeviceLimits(30, 32)) as device:
+        assert setup(device, tmp_path)
+        assert setup(device, tmp_path)
+        assert device.reboots == 1
+
+
+def test_then_presets_upload_on_the_set_up_device(config, tmp_path):
+    with fake(limits=DeviceLimits(30, 32)) as device:
+        assert setup(device, tmp_path)
+        assert push(device, config, tmp_path)
+        assert not device.bricked
+
+
+def test_fake_bricks_on_led_pin_used_by_ethernet(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "LED_PIN", 25)
+    with fake(limits=DeviceLimits(30, 32)) as device:
+        assert not setup(device, tmp_path)
+        assert device.bricked
+        assert any("Ethernet" in e for e in device.boot_errors)
+
+
+def test_hardware_change_refused_with_pin_lock(tmp_path):
+    with fake(limits=DeviceLimits(30, 32), pin_locked=True) as device:
+        assert not setup(device, tmp_path)
+        assert device.reboots == 0
+
+
+def test_rehearsal_catches_bad_hardware(config, monkeypatch, capsys):
+    monkeypatch.setattr(main, "LED_PIN", 36)
+    assert not main.rehearse(config, *wiped_device(), do_reboot=True)
+    assert "can't drive LEDs" in capsys.readouterr().out
+
+
+ETH_PINS = [21, 19, 22, 25, 26, 27, 16, 23, 18, 0]
+
+
+def good_led():
+    return {
+        "total": 470,
+        "maxpwr": 5000,
+        "ins": [{"start": 0, "len": 470, "pin": [4], "type": 22, "order": 0}],
+    }
+
+
+def test_our_hardware_settings_are_valid():
+    _, cfg = wiped_device()
+    led = main.desired_led_config(cfg["hw"]["led"])
+    assert validate_hardware(led, cfg["eth"]["pin"]) == []
+
+
+@pytest.mark.parametrize(
+    "breakage, message",
+    [
+        (lambda h: h["ins"][0].update(pin=[23]), "used by Ethernet"),
+        (lambda h: h["ins"][0].update(pin=[35]), "can't drive LEDs"),
+        (lambda h: h["ins"][0].update(pin=[7]), "can't drive LEDs"),
+        (lambda h: h.update(total=400), "add up to 470"),
+        (lambda h: h.update(maxpwr=100), "at least 250"),
+        (lambda h: h["ins"][0].update(start=5), "expected 0"),
+        (lambda h: h.update(ins=[]), "at least one"),
+    ],
+)
+def test_hardware_validator_catches(breakage, message):
+    led = good_led()
+    breakage(led)
+    errors = validate_hardware(led, ETH_PINS)
+    assert any(message in e for e in errors), errors
+
+
+def test_device_that_ignores_reboot_fails(config, tmp_path):
+    with fake(ignores_reboot=True) as device:
+        assert not push(device, config, tmp_path)
+        assert device.reboots == 0
+
+
+def test_back_to_back_reboots_are_detected(config, tmp_path):
+    """The real failure: hardware reboot, then a presets reboot while uptime is
+    still tiny. Coming back must be spotted however briefly it was down."""
+    with FakeWLED(
+        DeviceLimits(30, 32), presets=PREVIOUS, reboot_seconds=0.05
+    ) as device:
+        assert setup(device, tmp_path)
+        assert push(device, config, tmp_path)
+        assert device.reboots == 2
