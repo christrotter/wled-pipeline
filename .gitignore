@@ -1,4 +1,6 @@
 src/generated_configs
-src/sandbox.egg-info
-sandbox.egg-info
 .venv
+.wled-host
+src/backups
+__pycache__/
+.pytest_cache/
