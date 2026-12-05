@@ -61,6 +61,7 @@ class FakeWLED:
         self.boot_errors: list = []
         self.uploads = 0
         self.reboots = 0
+        self.preset = -1  # preset applied at boot, as /json/state "ps" reports
         self._booted_at = time.monotonic() - 100  # been running a while
         self._down_until = 0.0
         self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
@@ -79,6 +80,7 @@ class FakeWLED:
                     ],
                 }
             },
+            "def": {"ps": 0, "on": True, "bri": 128},
             "eth": {"type": 1, "pin": [21, 19, 22, 25, 26, 27, 16, 23, 18, 0]},
         }
 
@@ -119,6 +121,9 @@ class FakeWLED:
             try:
                 presets = json.loads(self.presets)
                 self.boot_errors = validate_config(presets, self.limits)
+                # WLED applies the boot preset if it exists, else boots without one
+                ps = self.cfg.get("def", {}).get("ps", 0)
+                self.preset = ps if str(ps) in presets and ps > 0 else -1
             except ValueError as e:
                 self.boot_errors = [f"presets.json is not valid JSON: {e}"]
         if self.boot_errors or self.never_comes_back:
@@ -177,7 +182,7 @@ class FakeWLED:
                         }
                     )
                 elif self.path == "/json/state":
-                    self._json({"on": True, "bri": 100})
+                    self._json({"on": True, "bri": 100, "ps": device.preset})
                 elif self.path == "/json/cfg":
                     self._json(device.cfg)
                 elif self.path == "/presets.json":
@@ -200,11 +205,13 @@ class FakeWLED:
                 if self.path == "/json/cfg":
                     if device.pin_locked:
                         return self._send(401, b"Access Denied", "text/plain")
-                    hw = json.loads(body or b"{}").get("hw", {})
+                    sent = json.loads(body or b"{}")
                     # merge like WLED: given sections replace, the rest stay
-                    for key, value in hw.items():
+                    for key, value in sent.get("hw", {}).items():
                         device._pending_cfg["hw"][key] = value
                         device.cfg["hw"][key] = value  # reported now, used at boot
+                    for cfg in (device._pending_cfg, device.cfg):
+                        cfg.setdefault("def", {}).update(sent.get("def", {}))
                     return self._json({"success": True})
                 if self.path == "/json/state":
                     if json.loads(body or b"{}").get("rb"):

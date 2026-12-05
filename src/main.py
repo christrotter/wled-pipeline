@@ -26,6 +26,9 @@ LED_TYPE = 22  # WLED's code for WS281x
 LED_ORDER = 0  # GRB
 POWER_LIMIT_MA = 5000  # WLED's brightness limiter; 0 turns it off
 
+# the preset WLED applies when it powers on (cfg.json "def"."ps")
+BOOT_PRESET = "qmk-layer-1"
+
 # WLED supports 32 segments; base + qmk layer + qmk mouse are ids 0-2
 MAX_SEGMENTS = 32
 USED_SEGMENTS = 3
@@ -225,6 +228,13 @@ class WLEDConfigGenerator:
             "seg": [base_segment, qmk_segment, mouse_segment] + empty_segments,
             "n": name,
         }
+
+    def preset_id(self, name: str) -> int:
+        """The id a preset gets in presets.json (numbered in order from 1)"""
+        names = list(self.presets)
+        if name not in names:
+            raise ValueError(f"no preset called {name!r}")
+        return names.index(name) + 1
 
     def generate_segment_files(self):
         """Generate individual segment definition files"""
@@ -492,6 +502,23 @@ def hardware_diffs(current: Dict[str, Any]) -> List[str]:
     return diffs
 
 
+def desired_boot_config(current: Dict[str, Any]) -> Dict[str, Any]:
+    """The device's power-on settings ("def") with BOOT_PRESET applied"""
+    boot = dict(current)
+    boot.update(ps=WLEDConfigGenerator(OUTPUT_DIR).preset_id(BOOT_PRESET), on=True)
+    return boot
+
+
+def boot_diffs(current: Dict[str, Any]) -> List[str]:
+    """What differs between the device's power-on settings and ours"""
+    wanted = desired_boot_config(current)
+    return [
+        f"boot {key}: {current.get(key)!r} → {value!r}"
+        for key, value in wanted.items()
+        if current.get(key) != value
+    ]
+
+
 def setup_hardware(
     host: str,
     backup_dir: Optional[Path] = None,
@@ -500,17 +527,23 @@ def setup_hardware(
     save_wait: float = 2,
     log: Callable[[str], None] = print,
 ) -> bool:
-    """Make the device's LED hardware settings match ours. Returns True on success.
+    """Make the device's LED hardware and boot preset match ours. Returns True on success.
 
-    Hardware changes take effect at boot, so this always reboots when it changes
-    anything, then reads the settings back to check they stuck.
+    Hardware changes take effect at boot, so a hardware change always reboots,
+    then reads the settings back to check they stuck. A boot preset change on
+    its own needs no reboot; it is read back straight away.
     """
     try:
         cfg = get_cfg(host)
         current = cfg["hw"]["led"]
-        diffs = hardware_diffs(current)
+        current_boot = cfg.get("def", {})
+        hw_diffs = hardware_diffs(current)
+        diffs = hw_diffs + boot_diffs(current_boot)
         if not diffs:
-            log(f"✓ Hardware already set up ({LED_COUNT} LEDs on GPIO {LED_PIN})")
+            log(
+                f"✓ Hardware already set up ({LED_COUNT} LEDs on GPIO {LED_PIN}), "
+                f"boots into {BOOT_PRESET}"
+            )
             return True
 
         backup_dir = backup_dir or BACKUP_DIR
@@ -521,7 +554,10 @@ def setup_hardware(
 
         response = requests.post(
             f"http://{host}/json/cfg",
-            json={"hw": {"led": desired_led_config(current)}},
+            json={
+                "hw": {"led": desired_led_config(current)},
+                "def": desired_boot_config(current_boot),
+            },
             timeout=10,
         )
         if response.status_code == 401:
@@ -529,25 +565,29 @@ def setup_hardware(
                 "settings change refused (401): the device has a settings PIN set"
             )
         response.raise_for_status()
-        log("✓ Sent hardware settings:")
+        log("✓ Sent settings:")
         for diff in diffs:
             log(f"    {diff}")
 
-        time.sleep(save_wait)  # let it write cfg.json before pulling the plug
-        log("… Rebooting to apply them")
-        reboot(host, reboot_timeout, reboot_settle)
+        if hw_diffs:
+            time.sleep(save_wait)  # let it write cfg.json before pulling the plug
+            log("… Rebooting to apply them")
+            reboot(host, reboot_timeout, reboot_settle)
 
-        left = hardware_diffs(get_cfg(host)["hw"]["led"])
+        after = get_cfg(host)
+        left = hardware_diffs(after["hw"]["led"]) + boot_diffs(after.get("def", {}))
         if left:
-            raise WLEDError(
-                "hardware settings didn't stick after reboot: " + "; ".join(left)
-            )
-        count = DeviceLimits.from_info(device_info(host)).led_count
-        if count != LED_COUNT:
-            raise WLEDError(
-                f"device reports {count} LEDs after reboot, not {LED_COUNT}"
-            )
-        log(f"✓ Hardware set up: {LED_COUNT} LEDs on GPIO {LED_PIN}, device is back")
+            raise WLEDError("settings didn't stick: " + "; ".join(left))
+        if hw_diffs:
+            count = DeviceLimits.from_info(device_info(host)).led_count
+            if count != LED_COUNT:
+                raise WLEDError(
+                    f"device reports {count} LEDs after reboot, not {LED_COUNT}"
+                )
+        log(
+            f"✓ Set up: {LED_COUNT} LEDs on GPIO {LED_PIN}, "
+            f"boots into {BOOT_PRESET}, device is back"
+        )
     except (requests.RequestException, WLEDError, KeyError, ValueError) as e:
         log(f"✗ {e}")
         return False
@@ -622,7 +662,7 @@ def main():
     parser.add_argument(
         "--upload",
         action="store_true",
-        help="set up the device's LED hardware if needed, then upload "
+        help="set up the device's LED hardware and boot preset if needed, then upload "
         "presets.json (backing up the old one), verify it, and reboot",
     )
     parser.add_argument(
@@ -648,6 +688,9 @@ def main():
         print(f"  - {file.name}")
 
     print()
+    if BOOT_PRESET not in generator.presets:
+        print(f"✗ BOOT_PRESET {BOOT_PRESET!r} is not one of the presets")
+        sys.exit(1)
     if not report_problems(validate_config(config), "generic WLED limits"):
         sys.exit(1)
 

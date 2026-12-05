@@ -272,3 +272,39 @@ def test_back_to_back_reboots_are_detected(config, tmp_path):
         assert setup(device, tmp_path)
         assert push(device, config, tmp_path)
         assert device.reboots == 2
+
+
+# --- boot preset ------------------------------------------------------------
+
+
+def boot_id():
+    return main.WLEDConfigGenerator(main.OUTPUT_DIR).preset_id(main.BOOT_PRESET)
+
+
+def test_boot_preset_is_qmk_layer_1(config):
+    assert config[str(boot_id())]["n"] == "qmk-layer-1"
+
+
+def test_device_boots_into_the_boot_preset(config, tmp_path):
+    with fake(limits=DeviceLimits(30, 32)) as device:
+        assert setup(device, tmp_path)
+        assert device.cfg["def"]["ps"] == boot_id()
+        assert push(device, config, tmp_path)
+        state = main.call_api(f"http://{device.host}/json/state")
+        assert state["ps"] == boot_id()
+
+
+def test_boot_preset_change_alone_does_not_reboot(tmp_path):
+    with fake(limits=DeviceLimits(30, 32)) as device:
+        assert setup(device, tmp_path)
+        device.cfg["def"]["ps"] = device._pending_cfg["def"]["ps"] = 5
+        assert setup(device, tmp_path)
+        assert device.reboots == 1
+        assert device.cfg["def"]["ps"] == boot_id()
+
+
+def test_unknown_boot_preset_fails_setup(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "BOOT_PRESET", "no-such-preset")
+    with fake(limits=DeviceLimits(30, 32)) as device:
+        assert not setup(device, tmp_path)
+        assert device.reboots == 0

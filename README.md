@@ -14,6 +14,13 @@ Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) (`brew in
 
 Update your presets in `src/main.py`, tell copilot to add more bits to them if you need it.
 
+## One command: build, test, deploy
+```sh
+./pipeline.sh               # generate + validate, run the tests, upload to the saved device
+./pipeline.sh --no-deploy   # build and test only, no device needed
+```
+It stops at the first failing stage, so nothing is uploaded unless the build and tests pass. `--host <ip>` and `--no-reboot` are passed through to the deploy step. The individual steps are below.
+
 Generate the json (one command; uv installs Python 3.10 and the deps on first run):
 ```sh
 uv run src/main.py
@@ -26,6 +33,8 @@ Push it straight to the device:
 uv run src/main.py --upload
 ```
 The LED hardware is declared at the top of `src/main.py` (`LED_COUNT`, `LED_PIN`, `LED_TYPE`, `LED_ORDER`, `POWER_LIMIT_MA`), so a freshly wiped device gets set up too.
+
+The preset the device turns on with after a reboot or power cut is `BOOT_PRESET` (also at the top of `src/main.py`, currently `qmk-layer-1`). `--upload` sets it as WLED's boot preset (the "Apply preset at boot" setting); changing only this doesn't reboot the device.
 
 Before touching the device it:
 1. **Validates** the hardware settings (GPIO usable for LEDs, not taken by Ethernet, lengths add up, sane power limit) and the presets (preset ids, segment ranges/overlaps, colours, segment count, per-preset size) against the device's real limits from `/json/info` and `/json/cfg`.
