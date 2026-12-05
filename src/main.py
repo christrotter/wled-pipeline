@@ -47,67 +47,21 @@ class WLEDConfigGenerator:
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Define presets once as a class attribute
+        # Define presets once as a class attribute.
+        # There are no per-layer presets: the keyboard sends each layer's colour (its
+        # LAYER_n_COLOUR, the same as its layer fin) and qmk-hid-host sets it straight
+        # on the qmk-layer segment, so layer colours live only in the firmware
         self.presets = {
-            "qmk-layer-1": {
-                "color": [255, 252, 251],  # base layer
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
-            "qmk-layer-2": {
-                # mouse layer: the keyboard never sends it (the mouse segment shows it),
-                # but it stays so the presets after it keep their ids (layer + 1)
-                "color": MOUSE_COLOR,
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
-            "qmk-layer-3": {
-                "color": [247, 150, 250],  # symbols layer
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
-            "qmk-layer-4": {
-                "color": [207, 250, 150],  # nav layer
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
-            "qmk-layer-5": {
-                "color": [255, 0, 0],  # rect layer
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
-            "qmk-layer-6": {
-                "color": [171, 0, 255],  # vscode layer
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
-            "qmk-layer-7": {
-                "color": [255, 120, 0],  # fusion layer
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
-            "qmk-layer-8": {
-                "color": [255, 0, 0],  # mgmt layer
-                "transition": 0,  # instant: no fade between layers
-                "main_sel": False,
-                "qmk_sel": True,
-            },
             "background": {
                 "color": [66, 205, 255],
                 "transition": 7,
                 "main_sel": True,
                 "qmk_sel": False,
             },
-            # last, so adding it didn't move any preset's id
             "boot": {
-                "color": [255, 252, 251],  # base layer, as qmk-layer-1
+                # roughly the firmware's base layer colour, until the keyboard sends the
+                # real one on its next layer change
+                "color": [255, 252, 251],
                 "transition": 0,
                 "main_sel": False,
                 "qmk_sel": True,

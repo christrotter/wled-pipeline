@@ -319,14 +319,6 @@ def test_boot_preset_turns_the_mouse_segment_off(config):
     assert mouse_segment(config[str(boot_id())])["on"] is False
 
 
-def test_boot_preset_matches_the_base_layer_preset(config):
-    def without_mouse(preset):
-        segs = [s for s in preset["seg"] if s.get("id") != 2]
-        return {**preset, "seg": segs, "n": None}
-
-    assert without_mouse(config[str(boot_id())]) == without_mouse(config["1"])
-
-
 def test_device_boots_into_the_boot_preset(config, tmp_path):
     with fake(limits=DeviceLimits(30, 32)) as device:
         assert setup(device, tmp_path)
