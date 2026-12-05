@@ -49,7 +49,7 @@ class WLEDConfigGenerator:
 
         # Define presets once as a class attribute.
         # There are no per-layer presets: the keyboard sends each layer's colour (its
-        # LAYER_n_COLOUR, the same as its layer fin) and qmk-hid-host sets it straight
+        # LAYER_<name>_COLOUR, the same as its layer fin) and qmk-hid-host sets it straight
         # on the qmk-layer segment, so layer colours live only in the firmware
         self.presets = {
             "background": {
