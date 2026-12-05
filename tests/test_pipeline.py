@@ -46,6 +46,36 @@ def test_generated_config_is_valid(config):
     assert validate_config(config, LIMITS) == []
 
 
+def mouse_segment(preset):
+    (seg,) = [s for s in preset["seg"] if s.get("id") == 2]
+    return seg
+
+
+def test_only_the_boot_preset_sets_the_mouse_segment_on_or_off(config):
+    # the keyboard owns the mouse segment's on/off and fades; a layer preset that set
+    # "on", or "bri" (which turns a segment on), would cut a fade short or relight it
+    boot = str(main.WLEDConfigGenerator(main.OUTPUT_DIR).preset_id(main.BOOT_PRESET))
+    for pid, preset in config.items():
+        if pid in ("0", boot):
+            continue
+        seg = mouse_segment(preset)
+        assert not set(main.MOUSE_STATE_KEYS) & set(seg), (pid, seg)
+        assert seg["col"][0] == main.MOUSE_COLOR and (seg["start"], seg["stop"]) == (
+            main.QMK_MID,
+            main.QMK_STOP,
+        )
+
+
+def test_segment_deletes_carry_their_ids(config):
+    # without ids WLED numbers them by position, which would delete a used segment
+    for pid, preset in config.items():
+        if pid == "0":
+            continue  # WLED's empty placeholder
+        deletes = [s for s in preset["seg"] if s.get("stop") == 0]
+        ids = [s.get("id") for s in deletes]
+        assert ids == list(range(main.USED_SEGMENTS, main.MAX_SEGMENTS)), (pid, ids)
+
+
 def test_generated_config_survives_a_full_upload_and_reboot(config, tmp_path):
     with fake() as device:
         assert push(device, config, tmp_path)
@@ -281,8 +311,20 @@ def boot_id():
     return main.WLEDConfigGenerator(main.OUTPUT_DIR).preset_id(main.BOOT_PRESET)
 
 
-def test_boot_preset_is_qmk_layer_1(config):
-    assert config[str(boot_id())]["n"] == "qmk-layer-1"
+def test_boot_preset_is_boot(config):
+    assert config[str(boot_id())]["n"] == "boot"
+
+
+def test_boot_preset_turns_the_mouse_segment_off(config):
+    assert mouse_segment(config[str(boot_id())])["on"] is False
+
+
+def test_boot_preset_matches_the_base_layer_preset(config):
+    def without_mouse(preset):
+        segs = [s for s in preset["seg"] if s.get("id") != 2]
+        return {**preset, "seg": segs, "n": None}
+
+    assert without_mouse(config[str(boot_id())]) == without_mouse(config["1"])
 
 
 def test_device_boots_into_the_boot_preset(config, tmp_path):

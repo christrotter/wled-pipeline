@@ -36,7 +36,7 @@ uv run src/main.py --host ""
 
 # Test: rehearse the whole pipeline against the fake WLED.
 stage "Test: pytest against the fake WLED"
-uv run pytest -q
+uv run pytest -v --durations=5
 
 if ! $deploy; then
     stage "Skipping deploy (--no-deploy)"

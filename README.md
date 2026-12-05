@@ -7,7 +7,11 @@ But we can get a full config json...and that means copilot can mangle it for us.
 
 I needed some simple presets - they are just solid colours called via API from the `qmk-hid-host` c/o the pedals (qmk) switching layers.
 
-The right half of the qmk strip (`qmk-mouse`, segment id 2) follows the keyboard's automouse fin: on instantly when the mouse layer comes on, then a fade out over the automouse timeout once the trackball stops. Neither is a preset, so the layer half keeps whatever the last layer preset set. When the mouse layer comes on, `qmk-hid-host` sends `{"tt": 0, "seg": [{"id": 2, "on": true}]}`; that only works because every preset keeps `MOUSE_COLOR` on the mouse segment while it's off. For the fade, the keyboard tells `qmk-hid-host` when movement stops, and it sends `{"tt": <fade>, "seg": [{"id": 2, "on": false}]}` straight to `/json/state`. So the layer presets stay at `"transition": 0`, and if the mouse segment's id changes, change `WLED_MOUSE_SEGMENT` in `qmk-hid-host` too.
+The right half of the qmk strip (`qmk-mouse`, segment id 2) follows the keyboard's automouse fin: on instantly when the mouse layer comes on, then a fade out over the automouse timeout once the trackball stops, or off at once if the layer drops early. The keyboard owns that segment and the layer presets own the left half, so neither undoes the other: a layer change mid-fade changes the layer colour and the fade carries on. For the mouse, `qmk-hid-host` sends `{"tt": <ms/100>, "seg": [{"id": 2, "on": true|false}]}` straight to `/json/state`. That only works because of two rules for presets:
+- A layer preset keeps the mouse segment's bounds and `MOUSE_COLOR` but leaves out `"on"` and `"bri"` (`MOUSE_STATE_KEYS`), so loading one doesn't touch the segment's on/off or a running fade. Leaving out `"on"` isn't enough: a segment `"bri"` above 0 turns the segment on (checked on WLED 16.0.1). The boot preset is the only one that sets it, to off.
+- The segment deletes (`{"stop": 0}` for ids 3-31) carry their ids. Without them WLED numbers them by position, so one could delete the mouse segment.
+
+Layer presets stay at `"transition": 0`. If the mouse segment's id changes, change `WLED_MOUSE_SEGMENT` in `qmk-hid-host` too.
 
 # How to use
 Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv`).
@@ -34,7 +38,7 @@ uv run src/main.py --upload
 ```
 The LED hardware is declared at the top of `src/main.py` (`LED_COUNT`, `LED_PIN`, `LED_TYPE`, `LED_ORDER`, `POWER_LIMIT_MA`), so a freshly wiped device gets set up too.
 
-The preset the device turns on with after a reboot or power cut is `BOOT_PRESET` (also at the top of `src/main.py`, currently `qmk-layer-1`). `--upload` sets it as WLED's boot preset (the "Apply preset at boot" setting); changing only this doesn't reboot the device.
+The preset the device turns on with after a reboot or power cut is `BOOT_PRESET` (also at the top of `src/main.py`, currently `boot`: the base layer with the mouse segment off. It's last in the list so adding it didn't move the layer presets' ids). `--upload` sets it as WLED's boot preset (the "Apply preset at boot" setting); changing only this doesn't reboot the device.
 
 Before touching the device it:
 1. **Validates** the hardware settings (GPIO usable for LEDs, not taken by Ethernet, lengths add up, sane power limit) and the presets (preset ids, segment ranges/overlaps, colours, segment count, per-preset size) against the device's real limits from `/json/info` and `/json/cfg`.

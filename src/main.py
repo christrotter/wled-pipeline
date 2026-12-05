@@ -26,8 +26,9 @@ LED_TYPE = 22  # WLED's code for WS281x
 LED_ORDER = 0  # GRB
 POWER_LIMIT_MA = 5000  # WLED's brightness limiter; 0 turns it off
 
-# the preset WLED applies when it powers on (cfg.json "def"."ps")
-BOOT_PRESET = "qmk-layer-1"
+# the preset WLED applies when it powers on (cfg.json "def"."ps"). It's the only
+# preset that sets the mouse segment's on/off, so it boots with the mouse off
+BOOT_PRESET = "boot"
 
 # WLED supports 32 segments; base + qmk layer + qmk mouse are ids 0-2
 MAX_SEGMENTS = 32
@@ -35,6 +36,10 @@ USED_SEGMENTS = 3
 
 # every preset carries this on the mouse segment, so qmk-hid-host can light it with just {"on": true}
 MOUSE_COLOR = [92, 172, 240]
+
+# keys a preset must leave off the mouse segment, so loading it leaves the segment on or
+# off (and mid-fade) as the keyboard last set it. A segment "bri" above 0 turns it on in WLED
+MOUSE_STATE_KEYS = ("on", "bri")
 
 
 class WLEDConfigGenerator:
@@ -51,11 +56,12 @@ class WLEDConfigGenerator:
                 "qmk_sel": True,
             },
             "qmk-layer-2": {
-                "color": MOUSE_COLOR,  # Mouse layer
+                # mouse layer: the keyboard never sends it (the mouse segment shows it),
+                # but it stays so the presets after it keep their ids (layer + 1)
+                "color": MOUSE_COLOR,
                 "transition": 0,  # instant: no fade between layers
                 "main_sel": False,
                 "qmk_sel": True,
-                "mouse": True,  # lights the mouse half of the qmk segment
             },
             "qmk-layer-3": {
                 "color": [247, 150, 250],  # symbols layer
@@ -99,6 +105,14 @@ class WLEDConfigGenerator:
                 "main_sel": True,
                 "qmk_sel": False,
             },
+            # last, so adding it didn't move any preset's id
+            "boot": {
+                "color": [255, 252, 251],  # base layer, as qmk-layer-1
+                "transition": 0,
+                "main_sel": False,
+                "qmk_sel": True,
+                "mouse_on": False,
+            },
         }
 
     def create_base_segment(self) -> Dict[str, Any]:
@@ -141,18 +155,24 @@ class WLEDConfigGenerator:
             1, QMK_START, QMK_MID, "qmk-layer", color, on=True, selected=selected
         )
 
-    def create_mouse_segment(self, active: bool = False) -> Dict[str, Any]:
-        """Create the mouse segment (right half); off unless the mouse layer is active.
-        It keeps MOUSE_COLOR while off, so turning it on from any preset shows the mouse colour"""
-        return self._solid_segment(
+    def create_mouse_segment(self, on: Optional[bool] = None) -> Dict[str, Any]:
+        """Create the mouse segment (right half). The keyboard owns its on/off (via
+        qmk-hid-host), so by default it has none of MOUSE_STATE_KEYS and a preset only
+        keeps its bounds and MOUSE_COLOR. on=True/False sets it, for the boot preset"""
+        seg = self._solid_segment(
             2,
             QMK_MID,
             QMK_STOP,
             "qmk-mouse",
             MOUSE_COLOR,
-            on=active,
+            on=False,
             selected=False,
         )
+        for key in MOUSE_STATE_KEYS:
+            del seg[key]
+        if on is not None:
+            seg["on"] = on
+        return seg
 
     def _solid_segment(
         self,
@@ -199,8 +219,9 @@ class WLEDConfigGenerator:
     def create_empty_segments(
         self, count: int = MAX_SEGMENTS - USED_SEGMENTS
     ) -> List[Dict[str, int]]:
-        """Create empty segment placeholders"""
-        return [{"stop": 0} for _ in range(count)]
+        """Create placeholders that delete segments USED_SEGMENTS and up. Each has its id:
+        WLED otherwise numbers them by position, so they'd hit a used segment if one moved"""
+        return [{"id": USED_SEGMENTS + i, "stop": 0} for i in range(count)]
 
     def create_preset(
         self,
@@ -209,7 +230,7 @@ class WLEDConfigGenerator:
         transition: int = 1,
         main_sel: bool = False,
         qmk_sel: bool = True,
-        mouse: bool = False,
+        mouse_on: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Create a complete preset configuration"""
         base_segment = self.create_base_segment()
@@ -217,7 +238,7 @@ class WLEDConfigGenerator:
             base_segment["sel"] = True
 
         qmk_segment = self.create_qmk_segment(qmk_color, qmk_sel)
-        mouse_segment = self.create_mouse_segment(mouse)
+        mouse_segment = self.create_mouse_segment(mouse_on)
         empty_segments = self.create_empty_segments()
 
         return {
@@ -249,7 +270,7 @@ class WLEDConfigGenerator:
             json.dump(qmk_template, f, indent=2)
 
         # mouse segment template (shown in its active state)
-        mouse_template = self.create_mouse_segment(active=True)
+        mouse_template = self.create_mouse_segment(on=True)
         with open(self.output_dir / "segment_mouse_template.json", "w") as f:
             json.dump(mouse_template, f, indent=2)
 
@@ -267,7 +288,7 @@ class WLEDConfigGenerator:
                 config["transition"],
                 config["main_sel"],
                 config["qmk_sel"],
-                config.get("mouse", False),
+                config.get("mouse_on"),
             )
             with open(
                 self.output_dir / f"preset_{name.replace('-', '_')}.json", "w"
@@ -286,7 +307,7 @@ class WLEDConfigGenerator:
                 preset_config["transition"],
                 preset_config["main_sel"],
                 preset_config["qmk_sel"],
-                preset_config.get("mouse", False),
+                preset_config.get("mouse_on"),
             )
 
         # Save complete config
@@ -382,13 +403,22 @@ def device_info(host: str) -> Dict[str, Any]:
     return response.json()
 
 
-def reboot(host: str, timeout: float = 60, settle: float = 3) -> None:
+def reboot(
+    host: str,
+    timeout: float = 60,
+    settle: float = 3,
+    log: Callable[[str], None] = print,
+    progress_every: float = 5,
+) -> float:
     """Reboot the device and wait until it answers again, freshly booted.
 
     "Freshly booted" means its uptime is less than the time since we asked it
     to reboot, so it must have started after our request. That holds however
     quickly it comes back, and isn't fooled by a device that ignores the
     request or briefly drops off the network without rebooting.
+
+    Logs a progress line every progress_every seconds while waiting, and
+    returns how many seconds the device took to come back.
     """
     requested = time.monotonic()
     try:
@@ -397,16 +427,23 @@ def reboot(host: str, timeout: float = 60, settle: float = 3) -> None:
         pass  # it may drop the connection as it goes down
 
     last_seen = "never answered"
+    next_progress = progress_every
     time.sleep(settle)  # give it a moment to actually go down
     while time.monotonic() - requested < timeout:
         try:
             uptime = device_info(host).get("uptime")
             since_request = time.monotonic() - requested
             if isinstance(uptime, (int, float)) and uptime <= since_request + 1:
-                return  # +1: WLED reports whole seconds
+                return since_request  # +1: WLED reports whole seconds
             last_seen = f"answered with uptime {uptime}s: it never rebooted"
         except (requests.RequestException, ValueError):
             last_seen = "didn't answer"
+        waited = time.monotonic() - requested
+        if waited >= next_progress:
+            log(
+                f"  … still waiting for {host} ({waited:.0f}s/{timeout:.0f}s, {last_seen})"
+            )
+            next_progress += progress_every
         time.sleep(0.5)
     raise WLEDError(
         f"device not back {timeout:.0f}s after asking it to reboot "
@@ -447,8 +484,8 @@ def push_to_device(
 
         if do_reboot:
             log("… Rebooting")
-            reboot(host, reboot_timeout, reboot_settle)
-            log(f"✓ Rebooted, {host} is back up")
+            took = reboot(host, reboot_timeout, reboot_settle, log)
+            log(f"✓ Rebooted, {host} is back up after {took:.1f}s")
             verify_presets(host, config)
             log("✓ Verified presets again after reboot")
     except (requests.RequestException, WLEDError) as e:
@@ -572,7 +609,8 @@ def setup_hardware(
         if hw_diffs:
             time.sleep(save_wait)  # let it write cfg.json before pulling the plug
             log("… Rebooting to apply them")
-            reboot(host, reboot_timeout, reboot_settle)
+            took = reboot(host, reboot_timeout, reboot_settle, log)
+            log(f"✓ Rebooted, {host} is back up after {took:.1f}s")
 
         after = get_cfg(host)
         left = hardware_diffs(after["hw"]["led"]) + boot_diffs(after.get("def", {}))
@@ -600,30 +638,75 @@ def rehearse(
     cfg: Dict[str, Any],
     do_reboot: bool,
 ) -> bool:
-    """Run the full hardware setup + upload against a fake copy of the device"""
-    output: List[str] = []
+    """Run the full hardware setup + upload against a fake copy of the device.
+
+    Each step's output is printed as it happens, indented under a step header.
+    """
     limits = DeviceLimits.from_info(info)
+    name = info.get("name") or "the device"
+    started = time.monotonic()
+
+    def log(line: str) -> None:
+        print(f"      {line}", flush=True)
+
+    def step(number: int, total: int, title: str, run: Callable[[], bool]) -> bool:
+        print(f"  [{number}/{total}] {title}", flush=True)
+        t0 = time.monotonic()
+        ok = run()
+        mark = "✓" if ok else "✗"
+        print(
+            f"  {mark} [{number}/{total}] {'done' if ok else 'failed'} "
+            f"in {time.monotonic() - t0:.1f}s",
+            flush=True,
+        )
+        return ok
+
+    print("\n==> Rehearsal: dry run against a fake copy of the device", flush=True)
     with (
         tempfile.TemporaryDirectory() as tmp,
         FakeWLED(limits, cfg=cfg, reboot_seconds=0.5) as fake,
     ):
-        timing = {"reboot_timeout": 3, "reboot_settle": 0.2, "log": output.append}
-        ok = setup_hardware(
-            fake.host, backup_dir=Path(tmp), save_wait=0, **timing
-        ) and push_to_device(
-            fake.host, config, do_reboot, backup_dir=Path(tmp), **timing
+        print(
+            f"  Fake {name} on http://{fake.host} "
+            f"({limits.led_count} LEDs, {limits.max_segments} segments, "
+            f"settings copied from the real device)",
+            flush=True,
         )
+        timing = {"reboot_timeout": 3, "reboot_settle": 0.2, "log": log}
+        upload_title = "Upload presets, verify" + (
+            ", reboot, verify again" if do_reboot else ""
+        )
+        ok = step(
+            1,
+            2,
+            "Hardware settings and boot preset",
+            lambda: setup_hardware(
+                fake.host, backup_dir=Path(tmp), save_wait=0, **timing
+            ),
+        ) and step(
+            2,
+            2,
+            upload_title,
+            lambda: push_to_device(
+                fake.host, config, do_reboot, backup_dir=Path(tmp), **timing
+            ),
+        )
+    elapsed = time.monotonic() - started
     if fake.bricked:
         print("✗ Rehearsal: the fake device bricked when it booted with this config:")
         for error in fake.boot_errors or ["it never came back after rebooting"]:
             print(f"    {error}")
         return False
     if not ok:
-        print("✗ Rehearsal against the fake device failed:")
-        for line in output:
-            print(f"    {line}")
+        print(
+            f"✗ Rehearsal against the fake device failed after {elapsed:.1f}s (see above)"
+        )
         return False
-    print("✓ Rehearsal against a fake copy of the device passed")
+    print(
+        f"✓ Rehearsal passed in {elapsed:.1f}s "
+        f"({fake.reboots} reboot{'s' if fake.reboots != 1 else ''}, "
+        f"{fake.uploads} upload{'s' if fake.uploads != 1 else ''})"
+    )
     return True
 
 
