@@ -37,6 +37,12 @@ USED_SEGMENTS = 3
 # every preset carries this on the mouse segment, so qmk-hid-host can light it with just {"on": true}
 MOUSE_COLOR = [92, 172, 240]
 
+# while the automouse is toggled on, qmk-hid-host runs WLED's Fade on the mouse segment, which fades between the
+# segment's first and second colours. The second colour is MOUSE_COLOR scaled by this (0-1), so the pulse never goes
+# fully dark. WLED's colour gamma correction is on, so the scaled value reads as roughly that fraction of brightness
+MOUSE_PULSE_FLOOR = 0.3
+MOUSE_PULSE_COLOR = [round(c * MOUSE_PULSE_FLOOR) for c in MOUSE_COLOR]
+
 # keys a preset must leave off the mouse segment, so loading it leaves the segment on or
 # off (and mid-fade) as the keyboard last set it. A segment "bri" above 0 turns it on in WLED
 MOUSE_STATE_KEYS = ("on", "bri")
@@ -112,7 +118,7 @@ class WLEDConfigGenerator:
     def create_mouse_segment(self, on: Optional[bool] = None) -> Dict[str, Any]:
         """Create the mouse segment (right half). The keyboard owns its on/off (via
         qmk-hid-host), so by default it has none of MOUSE_STATE_KEYS and a preset only
-        keeps its bounds and MOUSE_COLOR. on=True/False sets it, for the boot preset"""
+        keeps its bounds, MOUSE_COLOR and MOUSE_PULSE_COLOR. on=True/False sets it, for the boot preset"""
         seg = self._solid_segment(
             2,
             QMK_MID,
@@ -122,6 +128,7 @@ class WLEDConfigGenerator:
             on=False,
             selected=False,
         )
+        seg["col"][1] = MOUSE_PULSE_COLOR
         for key in MOUSE_STATE_KEYS:
             del seg[key]
         if on is not None:

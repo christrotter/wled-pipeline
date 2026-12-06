@@ -60,9 +60,14 @@ def test_only_the_boot_preset_sets_the_mouse_segment_on_or_off(config):
             continue
         seg = mouse_segment(preset)
         assert not set(main.MOUSE_STATE_KEYS) & set(seg), (pid, seg)
-        assert seg["col"][0] == main.MOUSE_COLOR and (seg["start"], seg["stop"]) == (
-            main.QMK_MID,
-            main.QMK_STOP,
+        assert (
+            seg["col"][0] == main.MOUSE_COLOR
+            and seg["col"][1] == main.MOUSE_PULSE_COLOR
+            and (seg["start"], seg["stop"])
+            == (
+                main.QMK_MID,
+                main.QMK_STOP,
+            )
         )
 
 
