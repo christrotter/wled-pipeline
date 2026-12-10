@@ -22,7 +22,7 @@ TOP_LEDS = 153
 LEFT_LEDS = 91
 BOTTOM_LEDS = 133
 # the bottom is split 25% / 50% / 25% (dragscroll, qmk layer, qmk mouse), with this many dark LEDs between the parts
-BOTTOM_GAP = 1
+BOTTOM_GAP = 4
 
 
 def _layout() -> Dict[str, tuple]:
