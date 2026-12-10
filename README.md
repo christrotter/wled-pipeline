@@ -8,10 +8,12 @@ But we can get a full config json...and that means copilot can mangle it for us.
 This sets up the strip's segments and two presets (`background` and `boot`). Both leave the base segment (id 0, the rest of the strip) off, so only the qmk segments light the desk; the keyboard's sleep sparkle (any keyboard sleep, through `qmk-hid-host`) lights the whole strip and turns the base back off on wake. There are no per-layer presets: layer colours live only in the keyboard firmware (`LAYER_<name>_COLOUR`, the same colours as its layer fin). On a layer change the keyboard sends the colour, and `qmk-hid-host` sets the left half of the qmk strip (`qmk-layer`, segment id 1) to it with `{"tt": 0, "seg": [{"id": 1, "col": [[r, g, b]]}]}` sent to `/json/state`.
 
 The right half of the qmk strip (`qmk-mouse`, segment id 2) follows the keyboard's automouse fin: on instantly when the mouse layer comes on, then a fade out over the automouse timeout once the trackball stops, or off at once if the layer drops early. For the mouse, `qmk-hid-host` sends `{"tt": <ms/100>, "seg": [{"id": 2, "on": true|false}]}`, with `"fx": 0` (solid) when it comes on, or `"fx": 12` (Fade) while the automouse is toggled on. Fade runs between the segment's two colours, so the second one is `MOUSE_COLOR` scaled by `MOUSE_PULSE_FLOOR` (30%) and the pulse never goes fully dark. Each call names only its own segment, so neither undoes the other: a layer change mid-fade changes the layer colour and the fade carries on. Two rules for presets keep that true when one is loaded:
-- A preset keeps the mouse segment's bounds and `MOUSE_COLOR` but leaves out `"on"` and `"bri"` (`MOUSE_STATE_KEYS`), so loading one doesn't touch the segment's on/off or a running fade. Leaving out `"on"` isn't enough: a segment `"bri"` above 0 turns the segment on (checked on WLED 16.0.1). The boot preset is the only one that sets it, to off.
+- A preset keeps the mouse segment's bounds and `MOUSE_COLOR` but leaves out `"on"` and `"bri"` (`MOUSE_STATE_KEYS`), so loading one doesn't touch the segment's on/off or a running fade. Leaving out `"on"` isn't enough: a segment `"bri"` above 0 turns the segment on (checked on WLED 16.0.1). The boot preset is the only one that sets it, to off. The dragscroll segment follows the same rule.
 - The segment deletes (`{"stop": 0}` for ids 3-31) carry their ids. Without them WLED numbers them by position, so one could delete the mouse segment.
 
-If a segment's id changes, change `WLED_LAYER_SEGMENT` or `WLED_MOUSE_SEGMENT` in `qmk-hid-host` too.
+The left part of the bottom (`qmk-dragscroll`, segment id 5) is lit while the keyboard's drag-scroll (`DRG_TOG`) is on: `qmk-hid-host` sends `{"tt": 0, "seg": [{"id": 5, "on": true, "fx": 12, "sx": 128}]}`, the same Fade as a toggled mouse, between `DRAGSCROLL_COLOR` (orange) and that scaled by `MOUSE_PULSE_FLOOR`, and `{"tt": 0, "seg": [{"id": 5, "on": false}]}` when it goes off.
+
+If a segment's id changes, change `WLED_LAYER_SEGMENT`, `WLED_MOUSE_SEGMENT` or `WLED_DRAGSCROLL_SEGMENT` in `qmk-hid-host` too.
 
 # How to use
 Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv`).
@@ -38,7 +40,7 @@ uv run src/main.py --upload
 ```
 The LED hardware is declared at the top of `src/main.py` (`LED_COUNT`, `LED_PIN`, `LED_TYPE`, `LED_ORDER`, `POWER_LIMIT_MA`), so a freshly wiped device gets set up too.
 
-The preset the device turns on with after a reboot or power cut is `BOOT_PRESET` (also at the top of `src/main.py`, currently `boot`: roughly the base layer colour, with the mouse segment off; the keyboard sets the real layer colour on its next layer change). It's found by name, so its id can change. `--upload` sets it as WLED's boot preset (the "Apply preset at boot" setting); changing only this doesn't reboot the device.
+The preset the device turns on with after a reboot or power cut is `BOOT_PRESET` (also at the top of `src/main.py`, currently `boot`: roughly the base layer colour, with the mouse and dragscroll segments off; the keyboard sets the real layer colour on its next layer change). It's found by name, so its id can change. `--upload` sets it as WLED's boot preset (the "Apply preset at boot" setting); changing only this doesn't reboot the device.
 
 Before touching the device it:
 1. **Validates** the hardware settings (GPIO usable for LEDs, not taken by Ethernet, lengths add up, sane power limit) and the presets (preset ids, segment ranges/overlaps, colours, segment count, per-preset size) against the device's real limits from `/json/info` and `/json/cfg`.

@@ -46,24 +46,37 @@ def test_generated_config_is_valid(config):
     assert validate_config(config, LIMITS) == []
 
 
-def mouse_segment(preset):
-    (seg,) = [s for s in preset["seg"] if s.get("id") == 2]
+def segment(preset, seg_id):
+    (seg,) = [s for s in preset["seg"] if s.get("id") == seg_id]
     return seg
 
 
-def test_only_the_boot_preset_sets_the_mouse_segment_on_or_off(config):
-    # the keyboard owns the mouse segment's on/off and fades; a layer preset that set
+def mouse_segment(preset):
+    return segment(preset, 2)
+
+
+# the segments the keyboard turns on and off through qmk-hid-host: id -> (LAYOUT key, colour, pulse floor colour)
+KEYBOARD_OWNED = {
+    2: ("mouse", main.MOUSE_COLOR, main.MOUSE_PULSE_COLOR),
+    5: ("dragscroll", main.DRAGSCROLL_COLOR, main.DRAGSCROLL_PULSE_COLOR),
+}
+
+
+@pytest.mark.parametrize("seg_id", KEYBOARD_OWNED)
+def test_only_the_boot_preset_sets_a_keyboard_segment_on_or_off(config, seg_id):
+    # the keyboard owns the mouse and dragscroll segments' on/off and pulses; a preset that set
     # "on", or "bri" (which turns a segment on), would cut a fade short or relight it
+    side, color, floor = KEYBOARD_OWNED[seg_id]
     boot = str(main.WLEDConfigGenerator(main.OUTPUT_DIR).preset_id(main.BOOT_PRESET))
     for pid, preset in config.items():
         if pid in ("0", boot):
             continue
-        seg = mouse_segment(preset)
+        seg = segment(preset, seg_id)
         assert not set(main.MOUSE_STATE_KEYS) & set(seg), (pid, seg)
         assert (
-            seg["col"][0] == main.MOUSE_COLOR
-            and seg["col"][1] == main.MOUSE_PULSE_COLOR
-            and (seg["start"], seg["stop"]) == main.LAYOUT["mouse"]
+            seg["col"][0] == color
+            and seg["col"][1] == floor
+            and (seg["start"], seg["stop"]) == main.LAYOUT[side]
         )
 
 
@@ -316,30 +329,30 @@ def test_boot_preset_is_boot(config):
     assert config[str(boot_id())]["n"] == "boot"
 
 
-def test_boot_preset_turns_the_mouse_segment_off(config):
-    assert mouse_segment(config[str(boot_id())])["on"] is False
+@pytest.mark.parametrize("seg_id", KEYBOARD_OWNED)
+def test_boot_preset_turns_the_keyboard_segments_off(config, seg_id):
+    # the keyboard boots with the automouse and drag-scroll off
+    assert segment(config[str(boot_id())], seg_id)["on"] is False
 
 
-def test_every_preset_turns_the_bezel_and_dragscroll_segments_off(config):
-    # the bezel is dark until qmk-hid-host's sleep sparkle lights it; nothing drives
-    # the dragscroll segment yet
-    off = list(main.BEZEL_SEGMENTS) + [main.DRAGSCROLL_SEGMENT]
+def test_every_preset_turns_the_bezel_off(config):
+    # the bezel is dark until qmk-hid-host's sleep sparkle lights it
     for preset in config.values():
         if "seg" in preset:
-            for seg_id in off:
-                (seg,) = [s for s in preset["seg"] if s.get("id") == seg_id]
-                assert seg["on"] is False, (preset["n"], seg_id)
+            for seg_id in main.BEZEL_SEGMENTS:
+                assert segment(preset, seg_id)["on"] is False, (preset["n"], seg_id)
 
 
 def test_segment_ids_match_qmk_hid_host(config):
     # qmk-hid-host names segments by id (WLED_BASE_SEGMENT, WLED_LAYER_SEGMENT,
-    # WLED_MOUSE_SEGMENT in its keyboard.rs), so these can't move without it
+    # WLED_MOUSE_SEGMENT, WLED_DRAGSCROLL_SEGMENT in its keyboard.rs), so these can't move without it
     for preset in config.values():
         if "seg" in preset:
             names = {s["id"]: s.get("n") for s in preset["seg"] if s.get("stop")}
             assert names[0] == "bezel-right"
             assert names[1] == "qmk-layer"
             assert names[2] == "qmk-mouse"
+            assert names[5] == "qmk-dragscroll"
 
 
 def test_layout_follows_the_strip_with_gaps_on_the_bottom():

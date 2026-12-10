@@ -13,7 +13,6 @@ import requests
 from fake_wled import FakeWLED
 from validate import DeviceLimits, validate_config, validate_hardware
 
-
 # LED layout. The strip (160 LEDs/m, so 6.25 mm an LED) wraps the bezel of a Dell U4320Q (~954 x 565 mm). It starts
 # 2 LEDs (10 mm) left of the bottom-right corner, by the power button, runs up the right side, right to left along
 # the top, down the left side, then left to right along the bottom, ending ~125 mm short of the bottom-right corner
@@ -55,22 +54,19 @@ LED_TYPE = 22  # WLED's code for WS281x
 LED_ORDER = 0  # GRB
 POWER_LIMIT_MA = 5000  # WLED's brightness limiter; 0 turns it off
 
-# the preset WLED applies when it powers on (cfg.json "def"."ps"). It's the only
-# preset that sets the mouse segment's on/off, so it boots with the mouse off
+# the preset WLED applies when it powers on (cfg.json "def"."ps"). It's the only preset that sets the mouse and
+# dragscroll segments' on/off, so it boots with both off, as the keyboard does (its drag-scroll isn't saved)
 BOOT_PRESET = "boot"
 
-# WLED supports 32 segments. Ids 0-2 are the ones qmk-hid-host names (its WLED_BASE_SEGMENT, WLED_LAYER_SEGMENT,
-# WLED_MOUSE_SEGMENT), so they keep their old ids: 0 was the whole bezel and is now its right side. The rest of the
-# bezel and the dragscroll part of the bottom were added after, as 3-5
+# WLED supports 32 segments. Ids 0-2 and 5 are the ones qmk-hid-host names (its WLED_BASE_SEGMENT, WLED_LAYER_SEGMENT,
+# WLED_MOUSE_SEGMENT, WLED_DRAGSCROLL_SEGMENT). 0-2 kept their old ids: 0 was the whole bezel and is now its right
+# side. The rest of the bezel and the dragscroll part of the bottom were added after, as 3-5
 MAX_SEGMENTS = 32
 BEZEL_SEGMENTS = {0: "right", 3: "top", 4: "left"}  # segment id -> LAYOUT key
 LAYER_SEGMENT = 1
 MOUSE_SEGMENT = 2
 DRAGSCROLL_SEGMENT = 5
 USED_SEGMENTS = 6
-
-# the dragscroll segment's colour. Nothing drives that segment yet, so it stays off in every preset
-DRAGSCROLL_COLOR = [255, 140, 40]
 
 # every preset carries this on the mouse segment, so qmk-hid-host can light it with just {"on": true}
 MOUSE_COLOR = [92, 172, 240]
@@ -81,7 +77,12 @@ MOUSE_COLOR = [92, 172, 240]
 MOUSE_PULSE_FLOOR = 0.3
 MOUSE_PULSE_COLOR = [round(c * MOUSE_PULSE_FLOOR) for c in MOUSE_COLOR]
 
-# keys a preset must leave off the mouse segment, so loading it leaves the segment on or
+# the dragscroll segment, lit while the keyboard's drag-scroll (DRG_TOG) is on. qmk-hid-host runs the same Fade on it
+# as on a toggled mouse, so its second colour is this scaled by the same floor
+DRAGSCROLL_COLOR = [255, 140, 40]
+DRAGSCROLL_PULSE_COLOR = [round(c * MOUSE_PULSE_FLOOR) for c in DRAGSCROLL_COLOR]
+
+# keys a preset must leave off the mouse and dragscroll segments, so loading it leaves each on or
 # off (and mid-fade) as the keyboard last set it. A segment "bri" above 0 turns it on in WLED
 MOUSE_STATE_KEYS = ("on", "bri")
 
@@ -110,6 +111,7 @@ class WLEDConfigGenerator:
                 "main_sel": False,
                 "qmk_sel": True,
                 "mouse_on": False,
+                "dragscroll_on": False,
             },
         }
 
@@ -164,9 +166,11 @@ class WLEDConfigGenerator:
             selected=selected,
         )
 
-    def create_dragscroll_segment(self) -> Dict[str, Any]:
-        """Create the dragscroll segment (the left of the bottom), off until something drives it"""
-        return self._solid_segment(
+    def create_dragscroll_segment(self, on: Optional[bool] = None) -> Dict[str, Any]:
+        """Create the dragscroll segment (the left of the bottom). Like the mouse segment, the keyboard
+        owns its on/off, so by default it has none of MOUSE_STATE_KEYS; on=True/False sets it, for the boot preset
+        """
+        seg = self._solid_segment(
             DRAGSCROLL_SEGMENT,
             *LAYOUT["dragscroll"],
             "qmk-dragscroll",
@@ -174,6 +178,12 @@ class WLEDConfigGenerator:
             on=False,
             selected=False,
         )
+        seg["col"][1] = DRAGSCROLL_PULSE_COLOR
+        for key in MOUSE_STATE_KEYS:
+            del seg[key]
+        if on is not None:
+            seg["on"] = on
+        return seg
 
     def create_mouse_segment(self, on: Optional[bool] = None) -> Dict[str, Any]:
         """Create the mouse segment (the right of the bottom). The keyboard owns its on/off (via
@@ -251,6 +261,7 @@ class WLEDConfigGenerator:
         main_sel: bool = False,
         qmk_sel: bool = True,
         mouse_on: Optional[bool] = None,
+        dragscroll_on: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Create a complete preset configuration"""
         segments = {i: self.create_bezel_segment(i) for i in BEZEL_SEGMENTS}
@@ -259,7 +270,7 @@ class WLEDConfigGenerator:
                 seg["sel"] = True
         segments[LAYER_SEGMENT] = self.create_qmk_segment(qmk_color, qmk_sel)
         segments[MOUSE_SEGMENT] = self.create_mouse_segment(mouse_on)
-        segments[DRAGSCROLL_SEGMENT] = self.create_dragscroll_segment()
+        segments[DRAGSCROLL_SEGMENT] = self.create_dragscroll_segment(dragscroll_on)
         empty_segments = self.create_empty_segments()
 
         return {
@@ -285,7 +296,7 @@ class WLEDConfigGenerator:
                 json.dump(self.create_bezel_segment(seg_id), f, indent=2)
 
         with open(self.output_dir / "segment_dragscroll.json", "w") as f:
-            json.dump(self.create_dragscroll_segment(), f, indent=2)
+            json.dump(self.create_dragscroll_segment(on=True), f, indent=2)
 
         # qmk segment template
         qmk_template = self.create_qmk_segment([255, 255, 255])  # White as template
@@ -312,6 +323,7 @@ class WLEDConfigGenerator:
                 config["main_sel"],
                 config["qmk_sel"],
                 config.get("mouse_on"),
+                config.get("dragscroll_on"),
             )
             with open(
                 self.output_dir / f"preset_{name.replace('-', '_')}.json", "w"
@@ -331,6 +343,7 @@ class WLEDConfigGenerator:
                 preset_config["main_sel"],
                 preset_config["qmk_sel"],
                 preset_config.get("mouse_on"),
+                preset_config.get("dragscroll_on"),
             )
 
         # Save complete config
