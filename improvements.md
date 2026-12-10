@@ -22,7 +22,7 @@ Entries were moved here from the firmware's `improvements.md` on 2026-12-10; dat
 - presets never touch the mouse segment's on/off or brightness, so a preset load doesn't break a running fade (2026-12-05)
 - mouse segment's second colour at 30% so the pulse never goes dark (2026-12-06)
 - base segment (the rest of the strip) off in both presets, so only the layer and mouse segments light; the keyboard's sleep sparkle lights the whole strip and puts the base back off on wake (2026-12-09)
-- strip split to follow the monitor bezel: right (id 0, the old base), top (3), left (4), and the bottom 25/50/25 as dragscroll (5), qmk-layer (1), qmk-mouse (2) with a dark LED between each; bezel and dragscroll off in both presets; counts estimated from the monitor size, checked on the strip. The sleep sparkle still covers only ids 0-2 (2026-12-10)
+- strip split to follow the monitor bezel: right (id 0, the old base), top (3), left (4), and the bottom 25/50/25 as dragscroll (5), qmk-layer (1), qmk-mouse (2) with a dark LED between each; bezel and dragscroll off in both presets; counts estimated from the monitor size, checked on the strip. The sleep sparkle covers all six ids, the whole bezel, since qmk-hid-host's `WLED_SLEEP_SEGMENTS` was widened (2026-12-10)
 - dragscroll segment (5) pulses orange (`DRAGSCROLL_COLOR`, floor at the mouse's 30%) while drag-scroll is on; presets leave its on/off to the keyboard like the mouse segment's, and only the boot preset turns it off (2026-12-10, confirmed on the strip)
 
 ## Tried and removed
