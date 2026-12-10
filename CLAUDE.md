@@ -12,7 +12,7 @@ Python tool that generates the WLED strip's hardware settings, segments and pres
 
 ## Layout
 
-- `src/main.py`: everything you'd change is at the top. The LED ranges (`BASE_*`, `QMK_*`), the hardware (`LED_COUNT`, `LED_PIN`, `LED_TYPE`, `LED_ORDER`, `POWER_LIMIT_MA`), `BOOT_PRESET`, `MOUSE_COLOR`, `MOUSE_PULSE_FLOOR`, and the presets in `WLEDConfigGenerator.__init__`. Below that are the generator and the deploy steps (backup, upload, read back, reboot, check again).
+- `src/main.py`: everything you'd change is at the top. The LED counts per side of the bezel (`RIGHT_LEDS`, `TOP_LEDS`, `LEFT_LEDS`, `BOTTOM_LEDS`, `BOTTOM_GAP`; `LAYOUT` derives the ranges), the segment ids, the hardware (`LED_COUNT`, `LED_PIN`, `LED_TYPE`, `LED_ORDER`, `POWER_LIMIT_MA`), `BOOT_PRESET`, `MOUSE_COLOR`, `MOUSE_PULSE_FLOOR`, and the presets in `WLEDConfigGenerator.__init__`. Below that are the generator and the deploy steps (backup, upload, read back, reboot, check again).
 - `src/validate.py`: checks the presets and hardware settings against the device's real limits.
 - `src/fake_wled.py`: a fake WLED that the deploy is rehearsed against first, and that the tests use.
 - `tests/test_pipeline.py`: the generated config, a full deploy, and each safety check.
@@ -22,7 +22,7 @@ Python tool that generates the WLED strip's hardware settings, segments and pres
 
 `qmk-hid-host` (`~/git/qmk-hid-host`, `src/keyboard.rs`) posts straight to `/json/state`, naming segments by id. Read it before changing segments.
 
-- Segment ids: 0 base, 1 `qmk-layer` (`WLED_LAYER_SEGMENT`), 2 `qmk-mouse` (`WLED_MOUSE_SEGMENT`). If an id changes, the constant in qmk-hid-host has to change with it.
+- Segment ids: 0 `bezel-right` (`WLED_BASE_SEGMENT`, once the whole bezel), 1 `qmk-layer` (`WLED_LAYER_SEGMENT`), 2 `qmk-mouse` (`WLED_MOUSE_SEGMENT`); 3 `bezel-top`, 4 `bezel-left` and 5 `qmk-dragscroll` aren't known to qmk-hid-host yet. If an id changes, the constant in qmk-hid-host has to change with it.
 - Layer colours live only in the firmware (`LAYER_<name>_COLOUR` in the keymap `config.h`); the keyboard sends them and the host sets segment 1. Don't add per-layer presets: they were removed for this reason.
 - The mouse segment's on/off and fade belong to the host. Presets must leave out `MOUSE_STATE_KEYS` (`on`, `bri`) on it, since a segment `bri` above 0 turns it on. Only the boot preset sets it, to off.
 - Segment deletes (`{"stop": 0}`) must carry their ids, or WLED numbers them by position and one could delete the mouse segment.

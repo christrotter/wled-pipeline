@@ -14,13 +14,42 @@ from fake_wled import FakeWLED
 from validate import DeviceLimits, validate_config, validate_hardware
 
 
-# LED layout (WLED "stop" is exclusive)
-BASE_START, BASE_STOP = 0, 370
-QMK_START, QMK_STOP = 370, 470
-QMK_MID = (QMK_START + QMK_STOP) // 2  # left half = layer, right half = mouse
+# LED layout. The strip (160 LEDs/m, so 6.25 mm an LED) wraps the bezel of a Dell U4320Q (~954 x 565 mm). It starts
+# 2 LEDs (10 mm) left of the bottom-right corner, by the power button, runs up the right side, right to left along
+# the top, down the left side, then left to right along the bottom, ending ~125 mm short of the bottom-right corner
+# so it stays clear of the monitor's controls. The counts are estimates from those sizes, to be tuned on the strip
+RIGHT_LEDS = 93  # the 2 on the bottom before the corner, then the right side
+TOP_LEDS = 153
+LEFT_LEDS = 91
+BOTTOM_LEDS = 133
+# the bottom is split 25% / 50% / 25% (dragscroll, qmk layer, qmk mouse), with this many dark LEDs between the parts
+BOTTOM_GAP = 1
+
+
+def _layout() -> Dict[str, tuple]:
+    """Each segment's (start, stop) along the strip, from the counts above. WLED's "stop" is exclusive"""
+    right = (0, RIGHT_LEDS)
+    top = (right[1], right[1] + TOP_LEDS)
+    left = (top[1], top[1] + LEFT_LEDS)
+    end = left[1] + BOTTOM_LEDS
+    side = round((BOTTOM_LEDS - 2 * BOTTOM_GAP) / 4)
+    dragscroll = (left[1], left[1] + side)
+    mouse = (end - side, end)
+    layer = (dragscroll[1] + BOTTOM_GAP, mouse[0] - BOTTOM_GAP)
+    return {
+        "right": right,
+        "top": top,
+        "left": left,
+        "dragscroll": dragscroll,
+        "layer": layer,
+        "mouse": mouse,
+    }
+
+
+LAYOUT = _layout()
 
 # Hardware: one WS2812B strip (GRB) on GPIO 2, on a 5V/5A supply
-LED_COUNT = QMK_STOP
+LED_COUNT = RIGHT_LEDS + TOP_LEDS + LEFT_LEDS + BOTTOM_LEDS
 LED_PIN = 2
 LED_TYPE = 22  # WLED's code for WS281x
 LED_ORDER = 0  # GRB
@@ -30,9 +59,18 @@ POWER_LIMIT_MA = 5000  # WLED's brightness limiter; 0 turns it off
 # preset that sets the mouse segment's on/off, so it boots with the mouse off
 BOOT_PRESET = "boot"
 
-# WLED supports 32 segments; base + qmk layer + qmk mouse are ids 0-2
+# WLED supports 32 segments. Ids 0-2 are the ones qmk-hid-host names (its WLED_BASE_SEGMENT, WLED_LAYER_SEGMENT,
+# WLED_MOUSE_SEGMENT), so they keep their old ids: 0 was the whole bezel and is now its right side. The rest of the
+# bezel and the dragscroll part of the bottom were added after, as 3-5
 MAX_SEGMENTS = 32
-USED_SEGMENTS = 3
+BEZEL_SEGMENTS = {0: "right", 3: "top", 4: "left"}  # segment id -> LAYOUT key
+LAYER_SEGMENT = 1
+MOUSE_SEGMENT = 2
+DRAGSCROLL_SEGMENT = 5
+USED_SEGMENTS = 6
+
+# the dragscroll segment's colour. Nothing drives that segment yet, so it stays off in every preset
+DRAGSCROLL_COLOR = [255, 140, 40]
 
 # every preset carries this on the mouse segment, so qmk-hid-host can light it with just {"on": true}
 MOUSE_COLOR = [92, 172, 240]
@@ -75,12 +113,14 @@ class WLEDConfigGenerator:
             },
         }
 
-    def create_base_segment(self) -> Dict[str, Any]:
-        """Create the base segment configuration that's common across presets"""
+    def create_bezel_segment(self, seg_id: int) -> Dict[str, Any]:
+        """Create one side of the bezel (BEZEL_SEGMENTS), the same in every preset"""
+        side = BEZEL_SEGMENTS[seg_id]
+        start, stop = LAYOUT[side]
         return {
-            "id": 0,
-            "start": BASE_START,
-            "stop": BASE_STOP,
+            "id": seg_id,
+            "start": start,
+            "stop": stop,
             "grp": 1,
             "spc": 0,
             "of": 0,
@@ -88,6 +128,7 @@ class WLEDConfigGenerator:
             # keyboard's sleep sparkle and puts it back off on wake. "on" is applied after "bri"
             # in WLED, so it wins over the bri below
             "on": False,
+            "n": f"bezel-{side}",
             "frz": False,
             "bri": 255,
             "cct": 127,
@@ -113,19 +154,34 @@ class WLEDConfigGenerator:
     def create_qmk_segment(
         self, color: List[int], selected: bool = True
     ) -> Dict[str, Any]:
-        """Create the qmk layer segment (left half) with specified color"""
+        """Create the qmk layer segment (the middle of the bottom) with specified color"""
         return self._solid_segment(
-            1, QMK_START, QMK_MID, "qmk-layer", color, on=True, selected=selected
+            LAYER_SEGMENT,
+            *LAYOUT["layer"],
+            "qmk-layer",
+            color,
+            on=True,
+            selected=selected,
+        )
+
+    def create_dragscroll_segment(self) -> Dict[str, Any]:
+        """Create the dragscroll segment (the left of the bottom), off until something drives it"""
+        return self._solid_segment(
+            DRAGSCROLL_SEGMENT,
+            *LAYOUT["dragscroll"],
+            "qmk-dragscroll",
+            DRAGSCROLL_COLOR,
+            on=False,
+            selected=False,
         )
 
     def create_mouse_segment(self, on: Optional[bool] = None) -> Dict[str, Any]:
-        """Create the mouse segment (right half). The keyboard owns its on/off (via
+        """Create the mouse segment (the right of the bottom). The keyboard owns its on/off (via
         qmk-hid-host), so by default it has none of MOUSE_STATE_KEYS and a preset only
         keeps its bounds, MOUSE_COLOR and MOUSE_PULSE_COLOR. on=True/False sets it, for the boot preset"""
         seg = self._solid_segment(
-            2,
-            QMK_MID,
-            QMK_STOP,
+            MOUSE_SEGMENT,
+            *LAYOUT["mouse"],
             "qmk-mouse",
             MOUSE_COLOR,
             on=False,
@@ -197,20 +253,21 @@ class WLEDConfigGenerator:
         mouse_on: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Create a complete preset configuration"""
-        base_segment = self.create_base_segment()
+        segments = {i: self.create_bezel_segment(i) for i in BEZEL_SEGMENTS}
         if main_sel:
-            base_segment["sel"] = True
-
-        qmk_segment = self.create_qmk_segment(qmk_color, qmk_sel)
-        mouse_segment = self.create_mouse_segment(mouse_on)
+            for seg in segments.values():
+                seg["sel"] = True
+        segments[LAYER_SEGMENT] = self.create_qmk_segment(qmk_color, qmk_sel)
+        segments[MOUSE_SEGMENT] = self.create_mouse_segment(mouse_on)
+        segments[DRAGSCROLL_SEGMENT] = self.create_dragscroll_segment()
         empty_segments = self.create_empty_segments()
 
         return {
             "on": True,
             "bri": 100,
             "transition": transition,
-            "mainseg": 1,
-            "seg": [base_segment, qmk_segment, mouse_segment] + empty_segments,
+            "mainseg": LAYER_SEGMENT,
+            "seg": [segments[i] for i in sorted(segments)] + empty_segments,
             "n": name,
         }
 
@@ -223,10 +280,12 @@ class WLEDConfigGenerator:
 
     def generate_segment_files(self):
         """Generate individual segment definition files"""
-        # Base segment
-        base_segment = self.create_base_segment()
-        with open(self.output_dir / "segment_base.json", "w") as f:
-            json.dump(base_segment, f, indent=2)
+        for seg_id, side in BEZEL_SEGMENTS.items():
+            with open(self.output_dir / f"segment_bezel_{side}.json", "w") as f:
+                json.dump(self.create_bezel_segment(seg_id), f, indent=2)
+
+        with open(self.output_dir / "segment_dragscroll.json", "w") as f:
+            json.dump(self.create_dragscroll_segment(), f, indent=2)
 
         # qmk segment template
         qmk_template = self.create_qmk_segment([255, 255, 255])  # White as template

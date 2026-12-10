@@ -63,11 +63,7 @@ def test_only_the_boot_preset_sets_the_mouse_segment_on_or_off(config):
         assert (
             seg["col"][0] == main.MOUSE_COLOR
             and seg["col"][1] == main.MOUSE_PULSE_COLOR
-            and (seg["start"], seg["stop"])
-            == (
-                main.QMK_MID,
-                main.QMK_STOP,
-            )
+            and (seg["start"], seg["stop"]) == main.LAYOUT["mouse"]
         )
 
 
@@ -324,12 +320,37 @@ def test_boot_preset_turns_the_mouse_segment_off(config):
     assert mouse_segment(config[str(boot_id())])["on"] is False
 
 
-def test_every_preset_turns_the_base_segment_off(config):
-    # the base segment is dark until qmk-hid-host's sleep sparkle lights it
+def test_every_preset_turns_the_bezel_and_dragscroll_segments_off(config):
+    # the bezel is dark until qmk-hid-host's sleep sparkle lights it; nothing drives
+    # the dragscroll segment yet
+    off = list(main.BEZEL_SEGMENTS) + [main.DRAGSCROLL_SEGMENT]
     for preset in config.values():
         if "seg" in preset:
-            (seg,) = [s for s in preset["seg"] if s.get("id") == 0]
-            assert seg["on"] is False
+            for seg_id in off:
+                (seg,) = [s for s in preset["seg"] if s.get("id") == seg_id]
+                assert seg["on"] is False, (preset["n"], seg_id)
+
+
+def test_segment_ids_match_qmk_hid_host(config):
+    # qmk-hid-host names segments by id (WLED_BASE_SEGMENT, WLED_LAYER_SEGMENT,
+    # WLED_MOUSE_SEGMENT in its keyboard.rs), so these can't move without it
+    for preset in config.values():
+        if "seg" in preset:
+            names = {s["id"]: s.get("n") for s in preset["seg"] if s.get("stop")}
+            assert names[0] == "bezel-right"
+            assert names[1] == "qmk-layer"
+            assert names[2] == "qmk-mouse"
+
+
+def test_layout_follows_the_strip_with_gaps_on_the_bottom():
+    order = ["right", "top", "left", "dragscroll", "layer", "mouse"]
+    ranges = [main.LAYOUT[k] for k in order]
+    assert ranges[0][0] == 0 and ranges[-1][1] == main.LED_COUNT
+    gaps = [b[0] - a[1] for a, b in zip(ranges, ranges[1:])]
+    assert gaps == [0, 0, 0, main.BOTTOM_GAP, main.BOTTOM_GAP]
+    # 25% / 50% / 25%
+    drag, layer, mouse = (stop - start for start, stop in ranges[3:])
+    assert drag == mouse and abs(layer - 2 * drag) <= 2
 
 
 def test_device_boots_into_the_boot_preset(config, tmp_path):
