@@ -84,7 +84,10 @@ class WLEDConfigGenerator:
             "grp": 1,
             "spc": 0,
             "of": 0,
-            "on": True,
+            # dark, so only the qmk segments light the desk. qmk-hid-host turns it on for the
+            # keyboard's sleep sparkle and puts it back off on wake. "on" is applied after "bri"
+            # in WLED, so it wins over the bri below
+            "on": False,
             "frz": False,
             "bri": 255,
             "cct": 127,

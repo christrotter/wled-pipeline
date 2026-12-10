@@ -324,6 +324,14 @@ def test_boot_preset_turns_the_mouse_segment_off(config):
     assert mouse_segment(config[str(boot_id())])["on"] is False
 
 
+def test_every_preset_turns_the_base_segment_off(config):
+    # the base segment is dark until qmk-hid-host's sleep sparkle lights it
+    for preset in config.values():
+        if "seg" in preset:
+            (seg,) = [s for s in preset["seg"] if s.get("id") == 0]
+            assert seg["on"] is False
+
+
 def test_device_boots_into_the_boot_preset(config, tmp_path):
     with fake(limits=DeviceLimits(30, 32)) as device:
         assert setup(device, tmp_path)

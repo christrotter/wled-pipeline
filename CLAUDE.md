@@ -26,7 +26,7 @@ Python tool that generates the WLED strip's hardware settings, segments and pres
 - Layer colours live only in the firmware (`LAYER_<name>_COLOUR` in the keymap `config.h`); the keyboard sends them and the host sets segment 1. Don't add per-layer presets: they were removed for this reason.
 - The mouse segment's on/off and fade belong to the host. Presets must leave out `MOUSE_STATE_KEYS` (`on`, `bri`) on it, since a segment `bri` above 0 turns it on. Only the boot preset sets it, to off.
 - Segment deletes (`{"stop": 0}`) must carry their ids, or WLED numbers them by position and one could delete the mouse segment.
-- While the keyboard is asleep from `KC_MACLOCK`, qmk-hid-host runs Colortwinkles (fx 74, palettes 5 and 11) on segments 0-2, after saving their `on`, `bri`, `col`, `fx`, `sx`, `ix` and `pal`, and posts them back on wake. So the base segment's look is whatever it was before sleep, not necessarily the preset's; a preset loaded while asleep is undone on wake.
+- While the keyboard is asleep (any sleep: screen timeout, `UI_SLEEP` or `KC_MACLOCK`), qmk-hid-host runs Colortwinkles (fx 74, palettes 5 and 11) on segments 0-2, after saving their `on`, `bri`, `col`, `fx`, `sx`, `ix` and `pal`, and posts them back on wake. So the base segment's look is whatever it was before sleep, not necessarily the preset's; a preset loaded while asleep is undone on wake.
 - The mouse pulse is WLED's Fade between the segment's two colours, so the second colour (`MOUSE_PULSE_COLOR`) is the pulse's floor.
 
 A change to this contract usually means changing qmk-hid-host too, and checking it on the keyboard and strip together. Say when that hasn't been done.
