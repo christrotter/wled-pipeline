@@ -37,11 +37,13 @@ The fake WLED and the validator only know the failure modes they've been taught.
 
 ## Improvements list
 
-The firmware's `improvements.md` (`~/git/qmk_firmware/keyboards/handwired/arcboard_mk22/improvements.md`) is the shared list of features, things tried and removed, and ideas for the keyboard, qmk-hid-host and this repo. Its header explains the format. Edit it from here, even though it's in another repo:
+`improvements.md` lists this repo's features, things tried and removed, and ideas. Its header explains the format.
 
-- update its WLED section in the same change whenever a feature here is added, changed or removed
+- update it in the same change whenever a feature here is added, changed or removed
 - add an idea the user mentions, or one you suggest that they don't reject, to its Ideas section right away, even mid-task, so it isn't lost
-- check its Ideas before proposing a feature
+- check its Ideas, and the shared list's "Host and WLED" ideas, before proposing a feature
+
+Anything that also needs the firmware or qmk-hid-host (the contract above) goes in the shared list instead, the firmware's `improvements.md` (`~/git/qmk_firmware/keyboards/handwired/arcboard_mk22/improvements.md`). Edit it from here, even though it's in another repo.
 
 ## Conventions
 
