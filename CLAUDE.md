@@ -46,5 +46,5 @@ The firmware's `improvements.md` (`~/git/qmk_firmware/keyboards/handwired/arcboa
 ## Conventions
 
 - Comments explain why rather than what, in the style of the surrounding code. Formatting is black (pre-commit).
-- Keep diffs to what was asked. Note other problems and mention them rather than fixing them.
+- Keep diffs to what was asked. Log other problems in `issues.md` and mention them rather than fixing them. It's ranked by priority (P1 first); its header explains the format. Mention any open P1 when starting work here.
 - Don't commit or push unless asked.
