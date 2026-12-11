@@ -335,12 +335,32 @@ def test_boot_preset_turns_the_keyboard_segments_off(config, seg_id):
     assert segment(config[str(boot_id())], seg_id)["on"] is False
 
 
-def test_every_preset_turns_the_bezel_off(config):
-    # the bezel is dark until qmk-hid-host's sleep sparkle lights it
+def test_every_preset_turns_the_bezel_top_off(config):
+    # the top is dark until qmk-hid-host's sleep sparkle lights it
     for preset in config.values():
         if "seg" in preset:
-            for seg_id in main.BEZEL_SEGMENTS:
+            for seg_id in set(main.BEZEL_SEGMENTS) - set(main.MEETING_SEGMENTS):
                 assert segment(preset, seg_id)["on"] is False, (preset["n"], seg_id)
+
+
+@pytest.mark.parametrize("seg_id", main.MEETING_SEGMENTS)
+def test_only_the_boot_preset_sets_a_meeting_segment(config, seg_id):
+    # qmk-hid-host owns the meeting segments' look; a preset that set it would show the wrong
+    # state mid-call until the next change
+    for pid, preset in config.items():
+        if pid in ("0", str(boot_id())):
+            continue
+        seg = segment(preset, seg_id)
+        assert not set(main.MEETING_STATE_KEYS) & set(seg), (pid, seg)
+
+
+@pytest.mark.parametrize("seg_id", main.MEETING_SEGMENTS)
+def test_boot_preset_sets_the_meeting_segments_idle(config, seg_id):
+    # no meeting until qmk-hid-host says otherwise: solid dim white
+    seg = segment(config[str(boot_id())], seg_id)
+    assert seg["on"] is True and seg["fx"] == 0
+    assert seg["bri"] == main.MEETING_IDLE_BRI
+    assert seg["col"][0] == main.MEETING_IDLE_COLOR
 
 
 def test_segment_ids_match_qmk_hid_host(config):
@@ -358,12 +378,29 @@ def test_segment_ids_match_qmk_hid_host(config):
 def test_layout_follows_the_strip_with_gaps_on_the_bottom():
     order = ["right", "top", "left", "dragscroll", "layer", "mouse"]
     ranges = [main.LAYOUT[k] for k in order]
-    assert ranges[0][0] == 0 and ranges[-1][1] == main.LED_COUNT
-    gaps = [b[0] - a[1] for a, b in zip(ranges, ranges[1:])]
-    assert gaps == [0, 0, 0, main.BOTTOM_GAP, main.BOTTOM_GAP]
+    right, top, left = ranges[:3]
+    # the sides are trimmed at both ends (test_meeting_sides_are_centred); the rest touch
+    right_end = top[0] - right[1]
+    left_start, left_end = left[0] - top[1], ranges[3][0] - left[1]
+    assert right[1] + right_end == main.RIGHT_LEDS
+    assert left_start + (left[1] - left[0]) + left_end == main.LEFT_LEDS
+    assert top[1] - top[0] == main.TOP_LEDS and ranges[-1][1] == main.LED_COUNT
+    gaps = [b[0] - a[1] for a, b in zip(ranges[3:], ranges[4:])]
+    assert gaps == [main.BOTTOM_GAP, main.BOTTOM_GAP]
     # 25% / 50% / 25%
     drag, layer, mouse = (stop - start for start, stop in ranges[3:])
     assert drag == mouse and abs(layer - 2 * drag) <= 2
+
+
+@pytest.mark.parametrize("side,full", [("right", "RIGHT_LEDS"), ("left", "LEFT_LEDS")])
+def test_meeting_sides_are_centred(side, full):
+    # MEETING_FILL of the side lit, the dark ends within an LED of each other
+    leds = getattr(main, full)
+    start, stop = main.LAYOUT[side]
+    assert stop - start == round(leds * main.MEETING_FILL)
+    before = start - (0 if side == "right" else main.RIGHT_LEDS + main.TOP_LEDS)
+    after = leds - (stop - start) - before
+    assert before > 0 and 0 <= after - before <= 1
 
 
 def test_device_boots_into_the_boot_preset(config, tmp_path):

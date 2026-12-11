@@ -23,6 +23,16 @@ LEFT_LEDS = 91
 BOTTOM_LEDS = 133
 # the bottom is split 25% / 50% / 25% (dragscroll, qmk layer, qmk mouse), with this many dark LEDs between the parts
 BOTTOM_GAP = 4
+# the bezel's right and left sides are the meeting segments (MEETING_SEGMENTS below); each lights only this fraction of
+# its LEDs, centred, so a dark gap sets it apart from the top and the bottom
+MEETING_FILL = 0.9
+
+
+def _centred(start: int, stop: int, fill: float) -> tuple:
+    """The middle fill of start..stop, with any odd LED left over at the end"""
+    keep = round((stop - start) * fill)
+    start += (stop - start - keep) // 2
+    return (start, start + keep)
 
 
 def _layout() -> Dict[str, tuple]:
@@ -36,9 +46,9 @@ def _layout() -> Dict[str, tuple]:
     mouse = (end - side, end)
     layer = (dragscroll[1] + BOTTOM_GAP, mouse[0] - BOTTOM_GAP)
     return {
-        "right": right,
+        "right": _centred(*right, MEETING_FILL),
         "top": top,
-        "left": left,
+        "left": _centred(*left, MEETING_FILL),
         "dragscroll": dragscroll,
         "layer": layer,
         "mouse": mouse,
@@ -86,6 +96,15 @@ DRAGSCROLL_PULSE_COLOR = [round(c * MOUSE_PULSE_FLOOR) for c in DRAGSCROLL_COLOR
 # off (and mid-fade) as the keyboard last set it. A segment "bri" above 0 turns it on in WLED
 MOUSE_STATE_KEYS = ("on", "bri")
 
+# the bezel's left and right sides mirror the keyboard's meeting keys (mic left, camera right): qmk-hid-host sets them
+# red, green or idle dim white the moment a call's state changes. So presets leave out these keys on both, the way they
+# leave the mouse segment's on/off, and only the boot preset sets them, to the idle look. MEETING_IDLE_BRI matches
+# qmk-hid-host's WLED_MEETING_IDLE_BRI
+MEETING_SEGMENTS = (0, 4)
+MEETING_STATE_KEYS = ("on", "bri", "col", "fx")
+MEETING_IDLE_COLOR = [255, 255, 255]
+MEETING_IDLE_BRI = 63
+
 
 class WLEDConfigGenerator:
     def __init__(self, output_dir: str | Path = "generated_configs"):
@@ -112,22 +131,28 @@ class WLEDConfigGenerator:
                 "qmk_sel": True,
                 "mouse_on": False,
                 "dragscroll_on": False,
+                "meeting_idle": True,
             },
         }
 
-    def create_bezel_segment(self, seg_id: int) -> Dict[str, Any]:
-        """Create one side of the bezel (BEZEL_SEGMENTS), the same in every preset"""
+    def create_bezel_segment(
+        self, seg_id: int, meeting_idle: bool = False
+    ) -> Dict[str, Any]:
+        """Create one side of the bezel (BEZEL_SEGMENTS). A meeting segment (MEETING_SEGMENTS) has none of
+        MEETING_STATE_KEYS unless meeting_idle, for the boot preset, which sets it to the idle dim white
+        """
         side = BEZEL_SEGMENTS[seg_id]
         start, stop = LAYOUT[side]
-        return {
+        seg = {
             "id": seg_id,
             "start": start,
             "stop": stop,
             "grp": 1,
             "spc": 0,
             "of": 0,
-            # dark, so only the qmk segments light the desk. qmk-hid-host turns it on for the
-            # keyboard's sleep sparkle and puts it back off on wake. "on" is applied after "bri"
+            # dark (the top; the sides are the meeting segments, see MEETING_SEGMENTS), so only the
+            # qmk segments light the desk. qmk-hid-host turns it on for the keyboard's sleep sparkle
+            # and puts it back off on wake. "on" is applied after "bri"
             # in WLED, so it wins over the bri below
             "on": False,
             "n": f"bezel-{side}",
@@ -152,6 +177,17 @@ class WLEDConfigGenerator:
             "si": 0,
             "m12": 0,
         }
+        if seg_id in MEETING_SEGMENTS:
+            for key in MEETING_STATE_KEYS:
+                del seg[key]
+            if meeting_idle:
+                seg.update(
+                    on=True,
+                    bri=MEETING_IDLE_BRI,
+                    col=[MEETING_IDLE_COLOR, [0, 0, 0], [0, 0, 0]],
+                    fx=0,
+                )
+        return seg
 
     def create_qmk_segment(
         self, color: List[int], selected: bool = True
@@ -262,9 +298,12 @@ class WLEDConfigGenerator:
         qmk_sel: bool = True,
         mouse_on: Optional[bool] = None,
         dragscroll_on: Optional[bool] = None,
+        meeting_idle: bool = False,
     ) -> Dict[str, Any]:
         """Create a complete preset configuration"""
-        segments = {i: self.create_bezel_segment(i) for i in BEZEL_SEGMENTS}
+        segments = {
+            i: self.create_bezel_segment(i, meeting_idle) for i in BEZEL_SEGMENTS
+        }
         if main_sel:
             for seg in segments.values():
                 seg["sel"] = True
@@ -324,6 +363,7 @@ class WLEDConfigGenerator:
                 config["qmk_sel"],
                 config.get("mouse_on"),
                 config.get("dragscroll_on"),
+                config.get("meeting_idle", False),
             )
             with open(
                 self.output_dir / f"preset_{name.replace('-', '_')}.json", "w"
@@ -344,6 +384,7 @@ class WLEDConfigGenerator:
                 preset_config["qmk_sel"],
                 preset_config.get("mouse_on"),
                 preset_config.get("dragscroll_on"),
+                preset_config.get("meeting_idle", False),
             )
 
         # Save complete config
