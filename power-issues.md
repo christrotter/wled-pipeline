@@ -18,13 +18,27 @@ The WLED board resets at random: the strip flickers and comes back on the `boot`
   That's the burst pattern: five in 20 minutes on 2026-12-11. A timeout is only logged when a call happened to be made during the outage, so this undercounts. Some may be deliberate reboots from deploys (not cross-checked).
 - **The host's meeting check sees a reboot.** At 21:26 and 21:27 UTC it found the meeting segments not showing the meeting state and posted it again (host #26), which is what a reboot into the boot preset looks like to it.
 - **The device's uptime fits a reset at about 16:33 local** (21:33 UTC, matching the last timeout).
-- **The uptime logger caught one reset unprompted** at about 18:01:56 local on 2026-12-11, after 5303 s up.
+- **The uptime logger caught six resets in under three hours** on 2026-12-11 (from 16:50 local, polling every 10 s). Each was a real reboot (uptime back to 5-9 s), and there were no network drops (no unanswered polls). Times are local, ±10 s:
+
+  | Reset at | Up before |
+  |---|---|
+  | 18:01:56 | 5303 s |
+  | 18:31:15 | 1752 s |
+  | 19:24:50 | 3212 s |
+  | 19:26:12 | 80 s |
+  | 19:27:53 | 96 s |
+  | 19:39:48 | 711 s |
+
+  That's the burst pattern again: three in four minutes from 19:24. qmk-hid-host logged "wled rebooted" for each one from 18:31 on and posted the keyboard's state again within about 2 s.
+- **No link to the strip's load that the logger can see.** WLED's own current estimate in the sample before each reset ranged from 1.5 A to 3.0 A, and the 18:31 reset came during a quiet 1.5 A stretch. That's an estimate sampled every 10 s, so it can't rule out short dips, but it doesn't support the idea that jumps in the strip's load are what trigger a reset.
 - **The keyboard dropped off USB around both resets.**
   - 21:33 UTC on 2026-12-11: the mk22 disconnected at 21:33:10 and 21:33:42 UTC, either side of WLED's reset at about 21:33:30.
   - 18:01:56 local (23:01:56 UTC): the mk22 disconnected at 23:01:28 and 23:01:39 UTC. When it reconnected, the host's sync got "no storage", which happens when the keyboard has just started (inferred: the keyboard rebooted too, rather than only its USB dropping).
 
   Two coincidences aren't proof. But a power event shared by the keyboard (or its USB hub) and the board would explain both, so it's worth knowing what the keyboard's hub and the ATX supply are plugged into.
-- **The board looks healthy between resets.** Free memory is steady at about 112-114 KB, which argues against a memory leak in the firmware.
+
+  **The link didn't hold up after that.** The next five resets (18:31-19:39 local) came with no keyboard disconnect in the host log. The keyboard and pedals did drop at 18:25:48 local, but that was six minutes before a reset. The reconnect at 19:25:33 was qmk-hid-host restarting after a redeploy. So a shared power event looks less likely, and a problem local to the board (its 3.3 V feed) fits better.
+- **The board looks healthy between resets.** Free memory is steady at about 109-114 KB across all six logged resets and doesn't fall before one, which argues against a memory leak in the firmware.
 
 ## Ruled out or unlikely
 
